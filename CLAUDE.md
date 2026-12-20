@@ -62,16 +62,26 @@ with 64tass (`tools/64tass`) to `build/fireballs.prg` and `build/fireballs.lbl`.
 - A ball in a row is one hires sprite (outline, pupils, mouth) over 3 x 3 multicolour characters (the
   fill). So 8 balls fit on a raster line. This was the user's idea; `experiments/` has the tests.
 - Each row is moved by `$d016` in its own raster split, so a row must be horizontal and nothing else may
-  stand on its raster lines. The bends are hidden in pipes.
-- `tools/gen_art.py` makes the 12 pictures of a row (`row_tables`) and the way of the balls (`make_path`).
-  190 of 192 characters are used.
+  stand on its raster lines (character rows 1-3, 7-9, 13-15): clouds, hearts and score go between them.
+- The bends are pipes with a glass window (the user's wish). In it sprites 4-7 are two balls. They stand
+  still at the only line where they fit between two rows; their pictures move (`GLASS_FRAMES`). The rows
+  must therefore stay at least 42 lines apart.
+- `tools/gen_art.py` makes the 12 pictures of each row (`row_tables`) and the way of the balls (`make_path`).
+  Only 4 characters are free; sprites end at $3ec0 of $4000. From the ROM only the letters in the texts of
+  `src/title.asm` are kept, so a text with a new letter takes a character away. The two hills share theirs.
 - A tick first draws the rows ("commit"), before the beam comes to them. Only one row is drawn in full in
   a tick: `BEND` in `gen_art.py` sees to that.
 
+- The border turns green level with the ground (`ev_ground`), timed with CIA 1 timer A, which runs in step
+  with the lines (`line_timer`): do not use that timer for anything else.
+- RUN/STOP + RESTORE (NMI) sets `restart`; the main loop then goes to the title.
+
 ## Branches
 - `main`: three rows. `curved-tube`: the first version, a slanting tube of balls made of two sprites.
+- GitHub: `havran/ultimate-64-fireballs`, public. Releases are tagged `v0.1.0` and so on, with the PRG.
 
 ## Code
 See the comments at the top of `main.asm` (memory map) and `src/irq.asm` (what happens at which line).
-Measured in ue2emu at 1 MHz, from line 250: worst play tick PAL 224 of 312 lines, NTSC 226 of 263; rows
-drawn after 64 lines at most, of 123 (PAL) and 74 (NTSC) that there are. There is little room left on NTSC.
+Measured in ue2emu at 1 MHz, from line 250: worst play tick PAL 232 of 312 lines, NTSC 248 of 263; first row
+drawn after 38 lines at most (there are 72 on NTSC), all rows after 78 (of 120). There is little room left on
+NTSC. If 23 balls pop at once (made by a test, the game hardly does it) a tick takes up to 264 lines.

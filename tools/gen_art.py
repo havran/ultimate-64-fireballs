@@ -3,7 +3,7 @@
     python tools/gen_art.py
 
 sprites.inc  the ball frames: pairs of hires outline and multicolour fill, then single ones
-chars.inc    characters 64-255 (0-63 are copied from the character ROM at start)
+chars.inc    the characters; the letters and digits in use are copied from the character ROM at start
 map.inc      two screens, the game and the title: 1000 screen codes, 1000 colours each
 rows.inc     the characters of a row of balls for each of its 12 places (the fill of the balls)
 notes.inc    SID frequencies of 96 notes (PAL clock)
@@ -11,6 +11,7 @@ path.inc     the way of the balls; const.inc the constants of the rows
 """
 import math
 import os
+import re
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD = os.path.join(ROOT, "build")
@@ -113,32 +114,60 @@ SPRITES = [half for frame in PAIRS for half in sprite_bytes(frame)]     # 0-5
 SPRITES.append(sprite_bytes(ball(look=-2))[0])                          # 6: looks aside
 SPRITES += [sprite_bytes(burst(n))[1] for n in range(4)]                # 7-10
 
+# A ball that runs down behind the glass of a bend: the VIC cannot start its sprite anywhere (those of
+# the rows above and below are too near), so the sprite stands still and its picture moves.
+GLASS = 24              # places in the glass: the ball is 24 - 2 * place lines above the middle
+GLASS_FRAMES = {}       # (what, place): frame; what = outline, fill, four steps of the burst
+
+
+def moved(half, down):
+    lines = [half[3 * y:3 * y + 3] if 0 <= y < H else [0, 0, 0] for y in range(-down, H - down)]
+    return sum(lines, []) + [0]
+
+
+def glass_frames():
+    looks = (SPRITES[0], SPRITES[1], SPRITES[7], SPRITES[8])
+    for what, frame in enumerate((0, 1, 7, 8, 9, 10)):
+        GLASS_FRAMES[what, GLASS // 2] = frame
+    for place in range(GLASS):
+        down = 2 * place - GLASS
+        if down and abs(down) < H:
+            for what, half in enumerate(looks):     # no room for the last two steps
+                GLASS_FRAMES[what, place] = len(SPRITES)
+                SPRITES.append(moved(half, down))
+
+
+glass_frames()
+assert 0x2800 + 64 * len(SPRITES) <= 0x4000, "the VIC sees only 16 KB"
+
 
 # ---------------------------------------------------------------- the three rows
 # Pixels of the screen. The balls come from the left, run through a row, vanish in a pipe and come
 # back in the next row. The last row is shorter: it ends above the middle ball.
 
 PITCH = 12              # places between two balls; a place is 2 pixels
-TOPS = (3, 8, 13)       # first character row of each row of balls
+TOPS = (1, 7, 13)       # first character row of each row of balls
 LEFT, RIGHT = 32, 200   # the window between the pipes: 7 balls
 END = 176               # right end of the last row
 PIPE = 24               # width of a pipe; its inner 8 pixels are the white rim
 COLS = 28               # columns 0 to 27 are drawn again when a row moves
 LANE = 148              # left edge of the last place and of the fired ball
 SHOT_Y = 209            # sprite line of the middle ball
-BEND = (12, 14)         # places hidden in the two bends. With these the three rows reach a new
-                        # column on different ticks, so only one is drawn in full in a tick
+BEND = (24, 26)         # places in the two bends: 24 to run down one row, behind glass in the middle.
+                        # With the two more the rows reach a new column on different ticks, so only
+                        # one is drawn in full in a tick
 
 
 def make_path():
     """Sprite positions of all places; the places where the rows begin; the last place."""
     ys = [50 + 8 * top for top in TOPS]
     in_x, out_x = LEFT, RIGHT + 24              # hidden behind the left / right pipe
+    assert ys[1] - ys[0] == ys[2] - ys[1] == 2 * GLASS
     units = [(in_x + 2 * n, ys[0]) for n in range(96)]
-    units += [(out_x, ys[0] + (ys[1] - ys[0]) * n // BEND[0]) for n in range(BEND[0])]
+    units += [(out_x, ys[0] + 2 * min(n, GLASS)) for n in range(BEND[0])]
     second = len(units)
     units += [(out_x - 2 * n, ys[1]) for n in range(96)]
-    units += [(in_x, ys[1] + (ys[2] - ys[1]) * n // BEND[1]) for n in range(BEND[1])]
+    units += [(in_x, ys[1] + 2 * min(n, GLASS)) for n in range(BEND[1])]
     third = len(units)
     units += [(x, ys[2]) for x in range(in_x, LANE + 24, 2)]
     last = len(units)
@@ -149,17 +178,26 @@ def make_path():
 
 # ---------------------------------------------------------------- characters
 
+def letters():
+    """Codes of the ROM's characters that the game shows: digits and what its texts need."""
+    with open(os.path.join(ROOT, "src", "title.asm")) as f:
+        text = "".join(re.findall(r'\.text "([^"]*)"', f.read())) + " 0123456789O"     # O: see main.asm
+    return sorted({ord(c) - 64 if c.isalpha() else ord(c) for c in text})
+
+
 class Chars:
-    """Character codes 64-255: 128-143 are the quadrant blocks, the rest is given out."""
+    """Character codes: 128-143 are the quadrant blocks, the rest but the letters is given out."""
 
     def __init__(self):
-        self.free = [c for c in range(64, 256) if not 128 <= c < 144]
+        self.letters = letters()
+        self.free = [c for c in range(256) if not 128 <= c < 144 and c not in self.letters]
         self.data = {}
         self.codes = {bytes(8): 32}         # empty: the ROM's space
         for n in range(16):
             top = (0xF0 if n & 8 else 0) | (0x0F if n & 4 else 0)
             low = (0xF0 if n & 2 else 0) | (0x0F if n & 1 else 0)
             self.data[128 + n] = bytes([top] * 4 + [low] * 4)
+            self.codes.setdefault(self.data[128 + n], 128 + n)
 
     def code(self, pattern):
         pattern = bytes(pattern)
@@ -190,7 +228,7 @@ def draw_shape(test, col_value, cols, rows):
                 put(col, row, pattern, col_value)
 
 
-def cloud(x0, y0):
+def cloud(x0, y0, rows=range(25)):
     blobs = ((14, 18, 12), (30, 12, 13), (46, 17, 11), (57, 21, 8))
 
     def test(x, y):
@@ -198,15 +236,15 @@ def cloud(x0, y0):
             return False
         x, y = x - x0, y - y0
         return y < 25 and (y > 16 and 8 <= x <= 60) or y < 25 and any((x - bx) ** 2 + (y - by) ** 2 < r * r for bx, by, r in blobs)
-    draw_shape(test, 1, range(40), range(25))
+    draw_shape(test, 1, range(40), rows)
 
 
 def hills(x, y):
     """Two round hills that end at the edges of the screen, level ground between them."""
-    top = 192
-    for middle, half, height in ((46, 46, 25), (275, 44, 21)):
-        if abs(x - middle) < half:
-            top -= height * (0.5 + 0.5 * math.cos(math.pi * (x - middle) / half))
+    top = 194                           # see ev_ground in src/irq.asm
+    for middle in (46, 270):            # 224 apart: they share their characters
+        if abs(x - middle) < 46:
+            top -= 22 * (0.5 + 0.5 * math.cos(math.pi * (x - middle) / 46))
     return y >= top
 
 
@@ -220,12 +258,35 @@ PINK_C, WHITE_C, OWN_C = 1, 2, 3        # $d022, $d023, the colour RAM
 GREEN, PURPLE = 8 + 5, 8 + 4            # colours of the pipes
 
 
-def pipe_pixel(x, right):
-    """A pipe beside a row: the body with a shine, then the rim."""
+# x, first and last line, colour
+PIPES = ((8, 8 * TOPS[0] - 6, 8 * TOPS[0] + 29, GREEN), (RIGHT, 8 * TOPS[0] - 6, 8 * TOPS[1] + 29, PURPLE),
+         (8, 8 * TOPS[1] - 6, 8 * TOPS[2] + 29, PURPLE), (END, 8 * TOPS[2] - 6, 8 * TOPS[2] + 29, PURPLE))
+ARC = 8                 # radius of the corners of the windows
+TURN = 12               # of the last corner, above the line
+FILLET = 8              # and where a row turns into a bend, on the inner side
+ROUND = 18              # radius of their outer corners; more needs too many characters
+
+
+def pipe_body(x, y):
+    """The pipes without their rims: round at the outer corners, with a shine that follows the edge."""
+    for x0, y0, y1, _ in PIPES:
+        if x0 <= x < x0 + PIPE and y0 <= y <= y1:
+            side = (x - x0 if x0 < 100 else x0 + PIPE - 2 - x) + 1      # from the outer side
+            end = min(y - y0, y1 - y) + 0.5                             # from the top or bottom
+            deep = side
+            if side < ROUND and end < ROUND:
+                deep = ROUND - math.hypot(ROUND - side, ROUND - end)
+            return 0 if deep < 0 else WHITE_C if 4 <= deep < 6 else OWN_C
+    return 0
+
+
+def pipe_pixel(x, y, n):
+    """The pipes beside row n: the body, then the rim."""
+    right = END if n == 2 else RIGHT
     d = LEFT - 1 - x if x < LEFT else x - right         # from the window outwards
     if not 0 <= d < PIPE:
         return None
-    return WHITE_C if d < 8 or (x < LEFT and 12 <= x < 14) or (x > LEFT and 12 <= d < 14) else OWN_C
+    return WHITE_C if d < 8 else pipe_body(x, 8 * TOPS[n] + y)
 
 
 def cell(grid, x, y):
@@ -234,10 +295,26 @@ def cell(grid, x, y):
 
 def draw_pipes():
     """The lines between the rows of balls; the rows themselves are drawn by the game."""
-    # x, first and last line, colour; the rims stand on the rows
-    pipes = ((8, 18, 53, GREEN), (RIGHT, 18, 93, PURPLE), (8, 58, 133, PURPLE), (END, 98, 133, PURPLE))
+    glass = ((RIGHT, 8 * TOPS[0] + 24), (8, 8 * TOPS[1] + 24))      # 24 lines between two rows
 
     def pixel(x, y):
+        for x0, y0 in glass:
+            # a round window in the pipe, as wide as a ball; its white edge bulges a little
+            dx = max(abs(x + 1 - x0 - 12) - (12 - ARC), 0)
+            dy = max(abs(y + 0.5 - y0 - 11.5) - (10.5 - ARC), 0)
+            if y0 <= y < y0 + 24:
+                out = math.hypot(dx, dy) - ARC
+                if out <= 2:
+                    return 0 if out <= 0 else WHITE_C
+                # a small arc where the line below or above a row turns into the bend
+                inner = x0 - x - 2 if x0 > 100 else x - x0 - PIPE       # from the edge of the window
+                end = min(y - y0, y0 + 23 - y)
+                if -ARC <= inner < 2 + FILLET and end < 2 + FILLET and \
+                        math.hypot(inner - 1 - FILLET, end - 1.5 - FILLET) > FILLET:
+                    return WHITE_C
+        dx, dy = x + 1 - (LANE - 4 - TURN), 8 * TOPS[2] + 24 + TURN - y - 0.5
+        if dx > 0 and 0 < dy <= TURN and x < LANE - 4:                          # the turn down to the line
+            return WHITE_C if TURN - 2 < math.hypot(dx, dy) <= TURN else 0
         for n, top in enumerate(TOPS):
             right = END if n == 2 else RIGHT
             in_rim = LEFT - 8 <= x < LEFT or right <= x < right + 8
@@ -248,33 +325,29 @@ def draw_pipes():
                 return WHITE_C
         if 130 <= y < 144 and x in (LANE - 6, END):                     # into the last row
             return WHITE_C
-        for x0, y0, y1, _ in pipes:
-            if x0 <= x < x0 + PIPE and y0 <= y <= y1:
-                outer = x - x0 if x0 < 100 else x0 + PIPE - 2 - x       # round corners outside
-                edge = min(y - y0, y1 - y)
-                if outer + edge < 5:
-                    return 0
-                if edge < 6 and outer >= PIPE - 8:                      # beside the rim
-                    return 0
-                return WHITE_C if outer == (4 if x0 < 100 else 10) else OWN_C
-        return 0
+        for n in range(len(TOPS)):                                      # no body beside the rims
+            right = END if n == 2 else RIGHT
+            if LEFT - 8 <= x < LEFT or right <= x < right + 8:
+                return 0
+        return pipe_body(x, y)
 
-    for row in (2, 6, 7, 11, 12, 16, 17):
-        for col in range(COLS):
+    for row in (0, 4, 5, 6, 10, 11, 12, 16, 17):
+        for col in range(COLS + 1):
             pattern = cell(pixel, col * 8, row * 8)
             if any(pattern):
-                green = col < 4 and row * 8 < 56
+                green = col < 4 and row < 6
                 put(col, row, pattern, GREEN if green else PURPLE)
 
 
 def row_tables():
     """What a row of balls looks like at its 12 places: 3 lines of characters, the ball each column
-    belongs to (8, 9: the pipes), the characters without a ball. Returns them for a window that
-    ends at RIGHT and one that ends at END. The outline of a ball is a sprite (src/irq.asm)."""
+    belongs to (8, 9: the pipes), the characters without a ball. Returns them for each row: their
+    pipes differ. The outline of a ball is a sprite (src/irq.asm)."""
     line, fill = ball()
     conv = {0: 0, WHITE: WHITE_C, BODY: OWN_C, PINK: PINK_C}
     tables = []
-    for right in (RIGHT, END):
+    for n in range(len(TOPS)):
+        right = END if n == 2 else RIGHT
         blocks = []
         for place in range(PITCH):
             shift = 2 * place % 8               # what $d016 adds
@@ -292,10 +365,10 @@ def row_tables():
                         balls[x0 + 2 * p, y + 1] = 0 if black else conv[fill[y][p]]
 
             def empty(x, y):
-                return pipe_pixel(x, right) or 0
+                return pipe_pixel(x, 12, n) or 0        # only rims and sky: the same in all lines
 
             def full(x, y):
-                pipe = pipe_pixel(x, right)
+                pipe = pipe_pixel(x, y, n)
                 if pipe is not None:
                     return pipe
                 return balls.get((x, y), 0) if LEFT <= x < right else 0
@@ -304,7 +377,7 @@ def row_tables():
             for r in range(3):
                 blocks += [chars.code(cell(full, x, 8 * r)) for x in xs]
             for c, x in enumerate(xs):
-                own = any(pipe_pixel(x + p, right) == OWN_C for p in range(0, 8, 2))
+                own = any(pipe_pixel(x + p, 12, n) == OWN_C for p in range(0, 8, 2))
                 side = 8 if x < LEFT else 9
                 blocks.append(side if own else owner.get(c, side))
             blocks += [chars.code(cell(empty, x, 0)) for x in xs]
@@ -351,7 +424,7 @@ def build_map(game):
     colour[:] = [1] * 1000
     draw_shape(hills_cut, 5, range(40), range(19, 25))
     if game:
-        cloud(236, -1)
+        cloud(236, 79, range(10, 13))       # between two rows: what stands beside one moves with it
         cloud(12, 135)
         draw_pipes()
         for col in range(17, 23):
@@ -382,19 +455,24 @@ def main():
     maps = build_map(True) + build_map(False)
     tables = row_tables()
     constants = {"PITCH": PITCH, "LAST": last // PITCH, "SECOND": second, "THIRD": third,
-                 "SHOT_S": len(units) - 1, "LEFT": LEFT, "COLS": COLS}
+                 "SHOT_S": len(units) - 1, "LEFT": LEFT, "COLS": COLS,
+                 "BEND_1": 96, "BEND_2": second + 96, "GLASS": GLASS, "GLASS_R": RIGHT + 24, "GLASS_L": LEFT}
     write("path.inc", "path_x:\n" + rows([p[0] for p in units]) + "path_y:\n" + rows([p[1] for p in units]))
     write("const.inc", "".join("%s = %d\n" % c for c in constants.items()))
-    write("rows.inc", "row_window:\n" + rows(tables[0], COLS) + "row_end:\n" + rows(tables[1], COLS))
-    write("chars.inc", "".join(rows(chars.data.get(c, bytes(8)), 8) for c in range(64, 256)))
+    write("rows.inc", "".join("look_%d:\n%s" % (n + 1, rows(t, COLS)) for n, t in enumerate(tables)) +
+          "".join("%s:\n%s" % (name, rows([0xA0 + GLASS_FRAMES[what, n] if (what, n) in GLASS_FRAMES else 0
+                                           for what in kinds for n in range(GLASS)], GLASS))
+                  for name, kinds in (("glass_line", (0,)), ("glass_fill", (1,)), ("glass_burst", (2, 3, 4, 5)))))
+    write("chars.inc", "".join(rows(chars.data.get(c, bytes(8)), 8) for c in range(256)))
     write("map.inc", "".join("%s:\n%s" % (n, rows(m, 40)) for n, m in
                              zip(("game_screen", "game_colour", "title_screen", "title_colour"), maps)))
     hz = [440.0 * 2 ** ((n - 57) / 12.0) for n in range(96)]
     sid = [min(65535, round(f * 16777216 / 985248)) for f in hz]
     write("notes.inc", "note_lo:\n" + rows([v & 255 for v in sid]) +
           "note_hi:\n" + rows([v >> 8 for v in sid]) +
+          "rom_codes:\n" + rows(chars.letters) + "rom_count = * - rom_codes\n" +
           "heart_full:\n" + rows(full) + "heart_empty:\n" + rows(empty))
-    print("characters used: %d of 192" % len(chars.data))
+    print("characters left: %d" % len(chars.free))
 
 
 if __name__ == "__main__":

@@ -8,9 +8,10 @@
 ; Memory map (VIC bank 0):
 ;   $0400  screen, $07f8 sprite pointers
 ;   $0801  BASIC stub, code, variables (must end below $2000)
-;   $2000  character set: 0-63 from the character ROM (copied at start), 64-255 our own
-;   $2800  sprites: 3 pairs (hires outline, multicolour fill), then single ones
-;   $2ac0  two screens, notes, the way of the balls, the pictures of the rows, the title's code
+;   $2000  character set: our own and the letters and digits in use (copied from the ROM at start)
+;   $2800  sprites: 3 pairs (hires outline, multicolour fill), then single ones, then the balls
+;          behind the glass of the bends
+;   then   two screens, notes, the way of the balls, the pictures of the rows, play.asm, title.asm
 ;   $01 = $35: KERNAL and BASIC out, own vectors at $fffa-$ffff
 ;
 ; A ball in a row has only one sprite, its fine black outline; its fill is 3 x 3 multicolour
@@ -82,6 +83,7 @@ seed     .word ?
 joy      .byte ?
 joy_new  .byte ?        ; newly pressed
 state    .byte ?        ; 0 title, 1 play, 2 end of the game
+restart  .byte ?        ; not 0: RUN/STOP + RESTORE was pressed
 timer    .byte ?
 
 ; play
@@ -92,6 +94,7 @@ slide_l  .byte ?        ; it moves 0: right, 1: left
 want     .byte ?        ; fire pressed, not yet served
 reload   .byte ?
 front    .byte ?        ; index of the first ball in "ring"
+refill   .byte ?        ; places at its end that need a new ball
 fn       .byte ?        ; the place it is at or runs to, 0 to LAST
 glide    .byte ?        ; units of 2 pixels left to there
 pause    .byte ?        ; ticks to the next step
@@ -107,6 +110,8 @@ ss       .word ?        ; its place on the path, in units
 sh_row   .byte ?        ; its row, $ff: hidden in a bend
 sh_x     .byte ?
 sh_y     .byte ?
+sh_bend  .byte ?        ; the bend it is in, $ff: none
+sh_n     .byte ?        ; its place there
 scol     .byte ?
 sv       .byte ?        ; speed of a ball that rolls back
 last_col .byte ?        ; stream generator
@@ -123,10 +128,13 @@ b_on     .byte ?
 b_mc     .byte ?
 b_pri    .byte ?
 force    .byte ?        ; draw the rows in full
+bend_p   .byte ?        ; place of the first ball in a bend, 0 to 11
+bend_k   .byte ?        ; number of the ball at the left end of the first row
 
 ; interrupt
 event    .byte ?        ; what the next interrupt does
 irq_vec  .word ?
+line_late .byte ?       ; see ev_ground
 act_base .byte ?        ; the half of the tables on the screen
 nxt_base .byte ?
 nxt_ok   .byte ?
@@ -163,13 +171,27 @@ start:
     bne -
     lda #$33            ; copy letters and digits from the character ROM
     sta $01
-    ldx #0
--   lda $d000,x
-    sta CHARSET,x
-    lda $d100,x
-    sta CHARSET+$100,x
-    inx
-    bne -
+    ldx #rom_count-1
+_letter:
+    lda rom_codes,x
+    asl                 ; 8 bytes each, codes below 64
+    asl
+    asl
+    sta zp_a
+    sta zp_b
+    lda #0
+    rol
+    ora #$d0
+    sta zp_a+1
+    eor #$d0 ^ (CHARSET >> 8)
+    sta zp_b+1
+    ldy #7
+-   lda (zp_a),y
+    sta (zp_b),y
+    dey
+    bpl -
+    dex
+    bpl _letter
     ldx #7              ; a zero without the stroke: the letter O
 -   lda CHARSET+15*8,x
     sta CHARSET+48*8,x
@@ -186,10 +208,11 @@ start:
     lda #>nmi
     sta $fffb
     jsr detect_video
+    jsr line_timer
     lda ntsc
     beq +
     lda #TOP_NTSC
-    sta ev_line+1
+    sta ev_line+2
 +   jsr video_init
     jsr snd_init
     lda #$a7
@@ -219,7 +242,13 @@ tick_start:
     jsr read_joy
     jsr snd_tick
     jsr new_list        ; build the next list of objects
-    lda state
+    lda restart
+    beq +
+    lda #0
+    sta restart
+    jsr title_init
+    jmp tick_done
++   lda state
     beq _title
     cmp #1
     beq _play
@@ -244,6 +273,8 @@ m_worst: .byte 0
 m_draw:  .byte 0
 m_late:  .byte 0
 m_skip:  .byte 0
+m_row1:  .byte 0        ; the same for the first row alone
+m_now:   .byte 0
 m_take:
     lda state           ; not the tick that ends the game
     cmp #1
@@ -260,7 +291,9 @@ _in_time:
 m_shown:
     lda state
     cmp #1
-    bne +
+    beq _playing
+    rts
+_playing:
     lda m_skip          ; not the first drawing of a game, nothing moves yet
     beq _count
     dec m_skip
@@ -270,6 +303,10 @@ _count:
     cmp m_draw
     bcc +
     sta m_draw
++   lda m_now
+    cmp m_row1
+    bcc +
+    sta m_row1
 +   rts
 m_line:
     lda $d011
@@ -316,18 +353,17 @@ rnd:
     .include "src/irq.asm"
     .include "src/gfx.asm"
     .include "src/sound.asm"
-    .include "src/play.asm"
 code_end:
     .cerror * > CHARSET, "code too long"
 
     * = CHARSET
-    .fill 512, 0        ; filled from the character ROM
     .include "build/chars.inc"
     * = SPRITES
     .include "build/sprites.inc"
-    * = $2ac0
+    .cerror * > $4000, "the VIC does not see the last sprites"
     .include "build/map.inc"
     .include "build/notes.inc"
     .include "build/path.inc"
     .include "build/rows.inc"
-    .include "src/title.asm"      ; no room for it below the characters
+    .include "src/play.asm"       ; no room for these two below the characters
+    .include "src/title.asm"

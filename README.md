@@ -3,13 +3,18 @@
 A very simple colour matching game for a small child, for a stock **Commodore 64** (PAL or NTSC)
 and the C64 Ultimate. Written in 6502 assembly.
 
+**[Download the game](https://github.com/havran/ultimate-64-fireballs/releases/latest)** (one PRG file)
+
 ![The game](docs/stream.png)
 
-Balls run through three rows joined by pipes, up to 20 of them in view. Joystick in port 2:
+Balls run through three rows joined by pipes with a glass window in each bend, up to
+22 of them in view. Joystick in port 2:
 
 - **left / right**: slide the row of colours; the big ball in the middle is the chosen one
 - **fire**: send it up. If it has the colour of the first ball, that ball and all its neighbours
   of the same colour pop. One point a ball.
+
+**RUN/STOP + RESTORE** goes back to the title screen at any time; the best score stays.
 
 The stream never ends. When it reaches the line it costs one of three hearts. On the title screen
 left / right picks the mode:

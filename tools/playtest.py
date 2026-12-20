@@ -126,6 +126,23 @@ def main():
     g.png(tag + "_1_title")
     g.joy("fire")
     check("fire starts the game", g.read("state") == 1)
+
+    # RUN/STOP + RESTORE, with a ball in the air
+    g.wait(1500)
+    g.joy("fire")
+    g.cmd("restore 60")
+    g.wait(100)
+    check("RESTORE alone does nothing", g.read("state") == 1)
+    g.cmd("hold runstop")
+    g.wait(100)
+    check("RUN/STOP alone does nothing", g.read("state") == 1)
+    g.cmd("restore 60")
+    g.cmd("release runstop")
+    g.wait(600)
+    check("both go back to the title", g.read("state") == 0 and g.read("mode") == mode)
+    g.png(tag + "_1_restore")
+    g.joy("fire")
+    check("a new game starts", g.read("state") == 1 and g.read("hearts") == 3 and g.score() == 0)
     g.wait(2500)
     g.png(tag + "_2_start")
 
@@ -220,8 +237,9 @@ def main():
         lines, worst = 263 if args.ntsc else 312, 2 * g.read("m_worst")
         check("every play tick fits its frame", g.read("m_late") == 0,
               "worst %d of %d lines" % (worst, lines))
-        drawn, limit = 2 * g.read("m_draw"), lines - 250 + 61
-        check("the rows are drawn before the beam comes", drawn < limit, "%d of %d lines" % (drawn, limit))
+        for what, name, line in (("the first row is", "m_row1", 59), ("the rows are", "m_draw", 107)):
+            drawn, limit = 2 * g.read(name), lines - 250 + line
+            check(what + " drawn before the beam comes", drawn < limit, "%d of %d lines" % (drawn, limit))
     return 1 if check.failed else 0
 
 

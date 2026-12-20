@@ -1,15 +1,15 @@
 ; The game.
 ; The stream rests at places 0 to LAST, PITCH units of 2 pixels apart: in the first row 1 to 7, in the
-; second 10 to 16, in the third 18 to 24; those between are hidden in the bends, 0 in the pipe.
+; second 11 to 17, in the third 20 to 26; 9 and 19 are behind the glass of the bends, the others hidden.
 ; The stream is a ring of 32 balls; ring[front] is the first one, at place fn or "glide" units before it,
 ; the others stand behind it without gaps. From LAST there is no further step: the stream has
 ; reached the line and costs a heart.
 ; The fired ball runs the other way through path_x / path_y, one entry a unit, from SHOT_S down.
 
-QUICK   = 14            ; before this place the stream comes without pauses
+QUICK   = 16            ; before this place the stream comes without pauses
 SHOT_V  = 6             ; units a tick
 LANE_X  = 172
-SMALL_Y = 221           ; the colours not chosen, on the ground
+SMALL_Y = 223           ; the colours not chosen, on the ground
 SPACING = 64            ; between the colours
 SLIDE_V = 8
 
@@ -48,6 +48,7 @@ play_init:
     sta front
     sta fn
     sta pop_lost
+    sta refill
     ldx mode
     lda first_level,x
     sta level
@@ -62,7 +63,7 @@ play_init:
     sta score_row
     lda #26
     sta score_col
-    lda #6
+    lda #5              ; between two rows of balls
     sta heart_row
     ldx #31
 -   jsr new_ball
@@ -106,7 +107,29 @@ _new:
     sty run_len
     rts
 
+; new balls at the end of the ring for those that popped: three a tick, for many would take too long.
+; They are far behind the part of the stream that can be seen.
+fill_ring:
+    lda refill
+    beq _done
+    lda #3
+    sta t5
+-   lda front
+    sec
+    sbc refill
+    and #31
+    tax
+    jsr new_ball
+    sta ring,x
+    dec refill
+    beq _done
+    dec t5
+    bne -
+_done:
+    rts
+
 play_tick:
+    jsr fill_ring
     jsr choose
     lda pop_n
     beq +
@@ -272,9 +295,8 @@ _wait:
     bcs _done
     ; over: take them out of the stream
 _out:
+    inc refill
     ldx front
-    jsr new_ball
-    sta ring,x
     inx
     txa
     and #31
@@ -472,6 +494,7 @@ show:
     ; where is the fired ball?
     lda #$ff
     sta sh_row
+    sta sh_bend
     lda shot
     beq _rows
     ldy ss
@@ -486,13 +509,20 @@ show:
     bcc _found
     inx
     cpy #SECOND
-    bcc _rows
+    bcc _bend
     cpy #SECOND+96
     bcc _found
     inx
     cpy #THIRD
     bcs _found
-    bcc _rows
+_bend:                  ; X = 1, 2: the bend above that row
+    dex
+    stx sh_bend
+    tya
+    sec
+    sbc bend_at,x
+    sta sh_n
+    jmp _rows
 _high:
     lda path_x+256,y
     sta sh_x
@@ -514,12 +544,14 @@ _rows:
     sec
     sbc glide
 +   stx b_k
+    stx bend_k
+    sta bend_p
     ldx #0
     jsr build_row
     ; the second runs left, older balls to the left
     lda fn
     sec
-    sbc #17
+    sbc #18
     tax
     lda glide
     cmp #PITCH
@@ -535,7 +567,7 @@ _rows:
     sta b_step
     lda fn
     sec
-    sbc #19
+    sbc #21
     tax
     lda #10
     sec
@@ -548,6 +580,7 @@ _rows:
     jsr build_row
     lda #0
     sta force
+    jsr build_bends
 
     ; the fired ball in the third row or below it: sprites 6 and 7
     lda sh_row
@@ -957,6 +990,110 @@ _store:
     lda b_pri
     sta z_pri,x
     rts
+
+; ---- the two bends: up to two balls each behind the glass, A at place 0 to 11 and the next one, B, 12
+; places on. Balls of the same stream, so the places are the same in both bends.
+bend_at: .byte BEND_1, BEND_2
+bend_ball: .byte 8, 18          ; from the ball at the left end of the first row to ball A
+
+; frames of ball b_k at place X into index Y; nothing if it is not there
+behind .macro line, fill, colour, bits, fill_bit
+    lda b_k
+    bmi _none
+    cmp pop_n
+    bcc _popping
+_calm:
+    lda glass_line,x
+    beq _none
+    sta \line,y
+    lda glass_fill,x
+    sta \fill,y
+    lda #\bits
+    bne _on
+_popping:               ; the same time as in a row
+    asl
+    sta t1
+    lda pop_lost
+    bne +
+    asl t1
++   lda t1
+    eor #$ff
+    sec
+    adc pop_t
+    bmi _calm
+    cmp #12
+    bcs _none
+    stx t1
+    tax
+    lda glass_step,x
+    clc
+    adc t1
+    tax
+    lda glass_burst,x
+    beq _none
+    sta \fill,y
+    lda #\fill_bit
+_on:
+    ora g_on,y
+    sta g_on,y
+    lda b_k
+    clc
+    adc front
+    and #31
+    tax
+    lda ring,x
+    tax
+    lda col_tab,x
+    sta \colour,y
+_none:
+    .endm
+
+build_bends:
+    ldx #0
+    jsr build_bend
+    ldx #1
+build_bend:
+    stx b_row
+    txa
+    ora nxt_base
+    tay
+    lda #0
+    sta g_on,y
+    lda bend_k
+    sec
+    sbc bend_ball,x
+    sta b_k
+    ldx bend_p
+    #behind g_la, g_fa, g_ca, $30, $20
+    dec b_k
+    bmi _shot
+    lda bend_p
+    clc
+    adc #PITCH
+    tax
+    #behind g_lb, g_fb, g_cb, $c0, $80
+    rts
+_shot:                  ; no ball B: there is room for the fired one
+    lda sh_bend
+    cmp b_row
+    bne _out
+    ldx sh_n
+    cpx #GLASS
+    bcs _out
+    lda glass_line,x
+    beq _out
+    sta g_lb,y
+    lda glass_fill,x
+    sta g_fb,y
+    ldx scol
+    lda col_tab,x
+    sta g_cb,y
+    lda g_on,y
+    ora #$c0
+    sta g_on,y
+_out:
+    rts
+glass_step: .byte 0, 0, 0, GLASS, GLASS, GLASS, 2*GLASS, 2*GLASS, 2*GLASS, 3*GLASS, 3*GLASS, 3*GLASS
 
 ; the fired ball in sprites 6 (outline) and 7 (fill), or the fill alone
 put_shot_67:
