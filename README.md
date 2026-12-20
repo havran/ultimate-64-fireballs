@@ -43,3 +43,8 @@ Start it with `RUN`, or send it to the Ultimate.
 | `experiments/` | small programs that tried ways to show more balls side by side |
 
 The branch `curved-tube` keeps the first version: a slanting tube with 11 balls.
+
+## Licence
+
+MIT, see [LICENSE](LICENSE). The assembler in `tools/64tass` is a separate program under its own licences (GPL and
+others, in that folder).
