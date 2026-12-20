@@ -1,0 +1,37 @@
+# ultimate-64-fireballs
+
+A very simple colour matching game for a small child, for a stock **Commodore 64** (PAL or NTSC)
+and the C64 Ultimate. Written in 6502 assembly.
+
+![The game](docs/stream.png)
+
+Balls roll down a long curved tube. Joystick in port 2:
+
+- **left / right**: slide the row of colours; the big ball in the middle is the chosen one
+- **fire**: send it up the tube. If it has the colour of the lowest ball, that ball and all its neighbours
+  of the same colour pop. One point a ball.
+
+The stream never ends. When it reaches the line it costs one of three hearts. On the title screen
+left / right picks the mode:
+
+| Mode | Start, one step | Faster | A wrong ball |
+| --- | --- | --- | --- |
+| **EASY** | 4.5 s | never | rolls back |
+| **MEDIUM** | 2.2 s | a little, every 10 balls | rolls back |
+| **HARD** | 1.4 s | more, every 25 balls | stays in the stream |
+
+The fastest step takes 0.64 s.
+
+## Build
+
+`pwsh -File build.ps1` (needs Python 3; 64tass is in `tools/`) writes `build/fireballs.prg`.
+Start it with `RUN`, or send it to the Ultimate.
+
+| File | What |
+| --- | --- |
+| `main.asm` | memory map, variables, start, main loop |
+| `src/play.asm` | the rules, the stream, the shot; the modes and speeds in `waits` and below it |
+| `src/irq.asm` | sprite multiplexer, 50 Hz tick |
+| `src/title.asm`, `src/gfx.asm`, `src/sound.asm` | title and end, screen, sounds |
+| `tools/gen_art.py` | draws the balls, the tube and the landscape |
+| `tools/playtest.py` | plays the game in ue2emu and checks the rules |

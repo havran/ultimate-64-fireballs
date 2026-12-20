@@ -1,0 +1,9 @@
+# build outputs
+/build/
+__pycache__/
+
+# local settings
+/.claude/settings.local.json
+
+# secrets (ULTIMATE_PASSWORD lives in the parent folder's .env)
+.env
