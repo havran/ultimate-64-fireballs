@@ -85,7 +85,7 @@ class Game:
         raise AssertionError("the colour does not change")
 
     def target(self):
-        return self.read("ring", 16)[self.read("front")]
+        return self.read("ring", 32)[self.read("front")]
 
     def settle(self):
         """Wait until no ball flies and nothing pops."""
@@ -176,7 +176,7 @@ def main():
     g.wait(500)
 
     # a wrong colour
-    before, front, fs = g.score(), g.read("front"), g.read("fs")
+    before, front, fs = g.score(), g.read("front"), g.read("fn")
     wrong = (g.target() + 1) % 3
     g.choose(wrong)
     g.joy("fire")
@@ -189,8 +189,8 @@ def main():
     g.settle()
     check("wrong colour gives no points", g.score() == before)
     if args.mode == "hard":
-        check("wrong colour stays in the stream", g.read("front") == (front - 1) & 15
-              and g.target() == wrong, "place %d -> %d" % (fs, g.read("fs")))
+        check("wrong colour stays in the stream", g.read("front") == (front - 1) & 31
+              and g.target() == wrong, "place %d -> %d" % (fs, g.read("fn")))
     else:
         check("wrong colour leaves the stream alone", g.read("front") == front)
 
@@ -205,7 +205,7 @@ def main():
                 g.png(tag + "_6_heart")
         if g.read("state") == 2:
             break
-        if g.read("fs") == g.labels["LAST"] and len(hearts) == 1:
+        if g.read("fn") == g.labels["LAST"] and g.read("glide") == 0 and len(hearts) == 1:
             g.png(tag + "_6_line")
     check("three hearts, then the end", hearts == [3, 2, 1, 0] and g.read("state") == 2, str(hearts))
     g.wait(1500)
@@ -220,6 +220,8 @@ def main():
         lines, worst = 263 if args.ntsc else 312, 2 * g.read("m_worst")
         check("every play tick fits its frame", g.read("m_late") == 0,
               "worst %d of %d lines" % (worst, lines))
+        drawn, limit = 2 * g.read("m_draw"), lines - 250 + 61
+        check("the rows are drawn before the beam comes", drawn < limit, "%d of %d lines" % (drawn, limit))
     return 1 if check.failed else 0
 
 

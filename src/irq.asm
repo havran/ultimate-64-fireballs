@@ -1,27 +1,65 @@
-; Raster interrupt: the sprite multiplexer and the 50 Hz logic tick.
-; Frame part at line 250 (below the last sprite line that matters): turns to the list the main
-; loop has built and sets up its first four objects. Then one interrupt per further object n, on
-; the line below object n-4. In the tube ball n is only about 8 lines below ball n-1, so this has
-; to be quick. The border is grass below the picture and sky from TOP_LINE.
+; Raster interrupts: the sprites and the scroll of the three rows, the big objects, the 50 Hz tick.
+;
+; A frame in the game, by raster line:
+;   250        frame part: the logic tick; the border is grass from here
+;   TOP_LINE   the border is sky
+;   per row    its 8 sprites (61), the scroll of the row (74), the scroll back to 0 (98)
+;   180        the objects at the bottom: up to four pairs of sprites
+; Without rows (title, end of the game) the objects are set up at TOP_LINE and that is all.
+;
+; The main loop fills the half of the tables that is not shown and "commit" turns to it.
 
 FRAME_LINE = 250
 TOP_PAL = 6             ; TOP_LINE: above the visible picture, but after the frame part
 TOP_NTSC = 26
-TOP_PART = $80          ; value of mux_n
+ROW_1 = 75              ; raster line of the top of the rows, also their sprites' line
+ROW_2 = 115
+ROW_3 = 155
+LIST = 32               ; distance of the two halves
 
-; two lists of objects, at 0 and LIST; the main loop builds the one that is not shown
-LIST = 32
-obj_x:  .fill 2*LIST, 0
-obj_y:  .fill 2*LIST, 0
-obj_p:  .fill 2*LIST, 0 ; frame
-obj_c:  .fill 2*LIST, 0 ; fill colour (low nibble)
-obj_o:  .fill 2*LIST, 0 ; outline colour
-obj_f:  .fill 2*LIST, 0 ; flags
-obj_l:  .fill 2*LIST, 0 ; first line below the object
+; rows: index = half + 8 * row + sprite
+z_x:    .fill 2*LIST, 0
+z_p:    .fill 2*LIST, 0 ; frame
+z_c:    .fill 2*LIST, 0 ; colour
+z_ball: .fill 2*LIST, 0 ; colour RAM of the ball at this place, 0 = none
+; rows: index = half + row
+z_on:   .fill LIST+4, 0 ; $d015
+z_mc:   .fill LIST+4, 0 ; $d01c
+z_pri:  .fill LIST+4, 0 ; $d01b
+z_fine: .fill LIST+4, 0 ; $d016
+z_place: .fill LIST+4, 0 ; 0 to 11, how far the balls have moved
+z_upd:  .fill LIST+4, 0 ; what commit has to draw: 0 nothing, 2 all, or 1 the ends + 4 one ball
+z_from: .fill LIST+4, 0 ; first column of that ball
+; index = half
+z_play: .fill LIST+1, 0 ; 1: there are rows
+z_y:    .fill LIST+1, 0 ; line of sprites 6 and 7 of the last row: the fired ball
+; objects: index = half + number, four pairs of sprites
+o_x:    .fill LIST+4, 0
+o_y:    .fill LIST+4, 0
+o_p:    .fill LIST+4, 0 ; frame of the outline, + 1 the fill
+o_c:    .fill LIST+4, 0 ; fill colour (low nibble)
+o_o:    .fill LIST+4, 0 ; outline colour
+; index = half
+o_n:    .fill LIST+1, 0
+o_on:   .fill LIST+1, 0 ; $d015
+o_size:  .fill LIST+1, 0 ; $d017, $d01d
+o_pri:  .fill LIST+1, 0 ; $d01b
 
-; sprites of a pair
-pair_on:  .byte $03, $0c, $30, $c0
-pair_off: .byte $fc, $f3, $cf, $3f
+pair_on: .byte $03, $0c, $30, $c0
+
+; the interrupts of a frame
+EVENTS = 12
+ev_line:
+    .byte FRAME_LINE, TOP_PAL
+    .byte ROW_1-14, ROW_1-3, ROW_1+20
+    .byte ROW_2-14, ROW_2-3, ROW_2+20
+    .byte ROW_3-14, ROW_3-3, ROW_3+20
+    .byte 180
+ev_list = [ev_frame, ev_top, ev_row, ev_on, ev_off, ev_row, ev_on, ev_off, ev_row, ev_on, ev_off, ev_objects]
+ev_lo:  .byte <ev_list
+ev_hi:  .byte >ev_list
+ev_row_n: .byte 0, 0, 0, 0, 0, 1, 1, 1, 2, 2, 2
+row_line: .byte ROW_1, ROW_2, ROW_3
 
 nmi:
     rti
@@ -33,29 +71,23 @@ irq:
     tya
     pha
     asl $d019
-    ldx mux_n
-    beq irq_frame
-    bmi irq_top
-irq_object:
-    jsr set_object
-    inx                 ; the next object
-    cpx act_n
-    bcs irq_last
-    lda $d012
-    clc
-    adc #1
-    cmp obj_l-4,x
-    bcs irq_object      ; already there
-    lda obj_l-4,x
+    ldx event
+    lda ev_lo,x
+    sta irq_vec
+    lda ev_hi,x
+    sta irq_vec+1
+    jmp (irq_vec)
+ev_next:
+    ldx event
+    inx
+    cpx #EVENTS
+    bcc ev_set
+ev_first:
+    ldx #0
+ev_set:
+    stx event
+    lda ev_line,x
     sta $d012
-    stx mux_n
-    jmp irq_exit
-irq_last:
-    lda #FRAME_LINE
-    sta $d012
-    lda #0
-    sta mux_n
-irq_exit:
     pla
     tay
     pla
@@ -63,177 +95,317 @@ irq_exit:
     pla
     rti
 
-irq_top:
-    lda #14
-    sta $d020
-    lda act_base
-    ora #4
-    tax
-    cpx act_n
-    bcs irq_last
-    lda obj_l-4,x       ; far below this line
-    sta $d012
-    stx mux_n
-    jmp irq_exit
-
-irq_frame:
+ev_frame:
     lda #5
     sta $d020
-    lda nxt_ok
-    beq _same
-    lda #0
-    sta nxt_ok
-    lda nxt_base
-    sta act_base
-    lda nxt_n
-    sta act_n
-_same:
-    lda act_base
-    ora #3
-    tax
-_first:
-    cpx act_n
-    bcs _hide
-    jsr set_object
-    jmp _next
-_hide:
-    txa
-    and #3
-    asl
-    asl
-    tay
-    lda #0              ; line 0 is never visible
-    sta $d001,y
-    sta $d003,y
-_next:
-    dex
-    txa
-    and #3
-    cmp #3
-    bne _first
-    ; the logic tick
     lda ntsc
     beq _tick
     dec ntsc_n
     bne _tick
     lda #6              ; NTSC: every 6th frame without a tick
     sta ntsc_n
-    bne _ticked
+    bne ev_next
 _tick:
     inc ticks
-_ticked:
-    lda #TOP_PAL
-    ldx ntsc
-    beq +
-    lda #TOP_NTSC
-+   sta $d012
-    lda #TOP_PART
-    sta mux_n
-    jmp irq_exit
+    jmp ev_next
 
-; set up the sprites of object X; keeps X. One copy of the code for every pair.
-set_object:
-    txa
-    and #3
+ev_top:
+    lda #14
+    sta $d020
+    ldy act_base
+    lda z_play,y
+    bne ev_next
+    jsr set_objects
+    jmp ev_first
+
+; the sprites of a row: the outlines of its balls, the bursts, the fired ball
+ev_row:
+    lda ev_row_n,x
+    tax
     asl
-    ora #<pair_code
-    sta _jump+1
-_jump:
-    jmp (pair_code)
-    .align 8
-pair_code:
-    .word pair_0, pair_1, pair_2, pair_3
-
-set_pair .macro pair
-    lda obj_y,x
-    sta $d001 + 4*\pair
-    sta $d003 + 4*\pair
-    lda obj_x,x
-    sta $d000 + 4*\pair
-    sta $d002 + 4*\pair
-    lda obj_p,x
-    sta SCREEN + $3f8 + 2*\pair
-    ora #1
-    sta SCREEN + $3f9 + 2*\pair
-    lda obj_c,x
-    sta $d028 + 2*\pair
-    lda obj_o,x
-    sta $d027 + 2*\pair
-    ldy #\pair
-    lda obj_f,x
-    ora v_special
-    beq +
-    jmp set_flags
-+   rts
-    .endm
-
-pair_0: #set_pair 0
-pair_1: #set_pair 1
-; size and priority of pair Y; v_special = 0 while all pairs are small and behind
-set_flags:
-    lda obj_f,x
-    bmi _big
-    lda v_exp
-    and pair_off,y
-    jmp _size
-_big:
-    lda v_exp
-    ora pair_on,y
-_size:
-    sta v_exp
+    asl
+    asl
+    ora act_base
+    tay
+    .for i in range(8)
+    lda z_x+i,y
+    sta $d000+2*i
+    lda z_p+i,y
+    sta SCREEN+$3f8+i
+    lda z_c+i,y
+    sta $d027+i
+    .next
+    lda #0
     sta $d017
     sta $d01d
-    lda obj_f,x
-    and #O_FRONT
-    beq _behind
-    lda v_pri
-    and pair_off,y
-    jmp _priority
-_behind:
-    lda v_pri
-    ora pair_on,y
-_priority:
-    sta v_pri
+    lda row_line,x
+    .for i in range(8)
+    sta $d001+2*i
+    .next
+    ldy act_base
+    cpx #2
+    bne +
+    lda z_y,y
+    sta $d00d
+    sta $d00f
++   txa
+    ora act_base
+    tax
+    lda z_on,x
+    sta $d015
+    lda z_mc,x
+    sta $d01c
+    lda z_pri,x
     sta $d01b
-    eor #$ff
-    ora v_exp
-    sta v_special
-    rts
-pair_2: #set_pair 2
-pair_3: #set_pair 3
+    jmp ev_next
 
-; start the next list, in the half that is not shown
+; the scroll of a row, changed in the right border of the line above it
+ev_on:
+    ldy ev_row_n,x
+    tya
+    ora act_base
+    tax
+    lda row_line,y
+    sec
+    sbc #2
+    ldy z_fine,x
+    jmp set_scroll
+; back to 0 in the last line of the row
+ev_off:
+    ldy ev_row_n,x
+    lda row_line,y
+    clc
+    adc #22
+    ldy #$18
+; Y to $d016 at the end of line A + 1
+set_scroll:
+    cmp $d012
+    bcs set_scroll
+    ldx #9
+-   dex
+    bne -
+    nop
+    sty $d016
+    jmp ev_next
+
+ev_objects:
+    ldy act_base
+    jsr set_objects
+    jmp ev_next
+
+; the objects of half Y. A pair that is not used is left alone: it may be the fired ball
+set_objects:
+    .for i in range(4)
+    lda o_n,y
+    cmp #i+1
+    bcs +
+    jmp _done
++   lda o_x+i,y
+    sta $d000+4*i
+    sta $d002+4*i
+    lda o_y+i,y
+    sta $d001+4*i
+    sta $d003+4*i
+    lda o_p+i,y
+    sta SCREEN+$3f8+2*i
+    ora #1
+    sta SCREEN+$3f9+2*i
+    lda o_c+i,y
+    sta $d028+2*i
+    lda o_o+i,y
+    sta $d027+2*i
+    .next
+_done:
+    lda o_size,y
+    sta $d017
+    sta $d01d
+    lda o_pri,y
+    sta $d01b
+    lda #$aa
+    sta $d01c
+    lda o_on,y
+    sta $d015
+    rts
+
+; ---- the main program's side
+
+; start the next half
 new_list:
-    lda #0
-    sta nxt_ok          ; from here the interrupt does not change act_base
     lda act_base
     eor #LIST
     sta nxt_base
-    sta nxt_n
+    tay
+    lda #0
+    sta z_play,y
+    sta o_n,y
+    sta o_on,y
+    sta o_size,y
+    sta o_pri,y
     rts
 
-; append an object to the list: t0 = x, t1 = y, t2 = frame, A = colours, X = flags
+; append an object: t0 = x, t1 = y, t2 = frame, A = colours, X = flags
 add_object:
-    ldy nxt_n
-    sta obj_c,y
-    lsr
-    lsr
-    lsr
-    lsr
-    sta obj_o,y
+    sta t4
+    ldy nxt_base
+    stx t5
+    ldx o_n,y
+    lda pair_on,x
+    ora o_on,y
+    sta o_on,y
+    bit t5
+    bpl +               ; O_BIG
+    lda pair_on,x
+    ora o_size,y
+    sta o_size,y
++   bvs +               ; O_FRONT
+    lda pair_on,x
+    ora o_pri,y
+    sta o_pri,y
++   txa
+    clc
+    adc #1
+    sta o_n,y
     txa
-    sta obj_f,y
-    asl                 ; C = O_BIG
-    lda #22
-    bcc +
-    lda #42             ; with C: 43
-+   adc t1
-    sta obj_l,y
+    ora nxt_base
+    tay
+    lda t4
+    sta o_c,y
+    lsr
+    lsr
+    lsr
+    lsr
+    sta o_o,y
     lda t0
-    sta obj_x,y
+    sta o_x,y
     lda t1
-    sta obj_y,y
+    sta o_y,y
     lda t2
-    sta obj_p,y
-    inc nxt_n
+    sta o_p,y
     rts
+
+; Show the half that is ready. Runs right after the frame part: the rows' characters have to be
+; drawn before the beam is at the first row, some 80 lines later on NTSC.
+commit:
+    lda nxt_ok
+    bne +
+    rts
++   ldx nxt_base
+    lda z_play,x
+    beq _turn
+    jsr draw_1
+    jsr draw_2
+    jsr draw_3
+_turn:
+    lda nxt_base
+    sta act_base
+    lda #0
+    sta nxt_ok
+    rts
+
+; the pictures of a row at its 12 places, 5 * COLS bytes each: three lines of characters, whose
+; ball is in the column, the characters without a ball
+LAY = 5 * COLS
+lay_lo: .byte <(row_window + range(12) * LAY)
+lay_hi: .byte >(row_window + range(12) * LAY)
+end_lo: .byte <(row_end + range(12) * LAY)
+end_hi: .byte >(row_end + range(12) * LAY)
+
+; zp_l0 to zp_l4 = the five parts of the picture that begins at A (low), X (high)
+set_lay:
+    sta zp_l0
+    stx zp_l0+1
+    .for i in range(4)
+    clc
+    adc #COLS
+    sta zp_l0+2*i+2
+    bcc +
+    inx
++   stx zp_l0+2*i+3
+    .next
+    rts
+
+; row: number, first character row, its table, colours of the pipes, first column at the right end
+draw_row .macro row, top, lo, hi, pipe_l, pipe_r, edge
+    ldx nxt_base
+    ldy z_upd+\row,x
+    bne +
+    rts
++   sty t1
+    lda z_from+\row,x
+    sta t0
+    ldy z_place+\row,x
+    lda \hi,y
+    tax
+    lda \lo,y
+    jsr set_lay
+    lda #\pipe_l
+    sta col+8
+    lda #\pipe_r
+    sta col+9
+    ldy nxt_base
+    .for i in range(8)
+    lda z_ball+8*\row+i,y
+    sta col+i
+    .next
+    ldy #COLS-1
+    lsr t1
+    lda t1
+    and #1
+    bne _all
+    php                 ; C = 1: the ends
+    lda t1
+    beq +
+    ldy t0              ; one ball
+    iny
+    iny
+    jsr _draw
++   plp
+    bcs +
+    rts
++   lda #\edge
+    sta t0
+    ldy #\edge+3
+    jsr _draw
+    ldy #4
+_all:
+    lda #0
+    sta t0
+_draw:
+    lda (zp_l3),y       ; whose column is it?
+    tax
+    lda col,x
+    beq _empty
+    sta COLOUR+40*\top,y
+    sta COLOUR+40*\top+40,y
+    sta COLOUR+40*\top+80,y
+    lda (zp_l0),y
+    sta SCREEN+40*\top,y
+    lda (zp_l1),y
+    sta SCREEN+40*\top+40,y
+    lda (zp_l2),y
+    sta SCREEN+40*\top+80,y
+    dey
+    bmi _done
+    cpy t0
+    bcs _draw
+_done:
+    rts
+_empty:
+    lda #9              ; a rim alone: multicolour
+    sta COLOUR+40*\top,y
+    sta COLOUR+40*\top+40,y
+    sta COLOUR+40*\top+80,y
+    lda (zp_l4),y
+    sta SCREEN+40*\top,y
+    sta SCREEN+40*\top+40,y
+    sta SCREEN+40*\top+80,y
+    dey
+    bmi _done
+    cpy t0
+    bcs _draw
+    rts
+    .endm
+
+draw_1: #draw_row 0, 3, lay_lo, lay_hi, 13, 12, 24
+draw_2: #draw_row 1, 8, lay_lo, lay_hi, 12, 12, 24
+draw_3: #draw_row 2, 13, end_lo, end_hi, 12, 12, 21

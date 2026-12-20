@@ -2,11 +2,12 @@
 
     python tools/gen_art.py
 
-sprites.inc  the ball frames, two sprites a frame: hires outline, multicolour fill
+sprites.inc  the ball frames: pairs of hires outline and multicolour fill, then single ones
 chars.inc    characters 64-255 (0-63 are copied from the character ROM at start)
-map.inc      the playing screen: 1000 screen codes, 1000 colours
+map.inc      two screens, the game and the title: 1000 screen codes, 1000 colours each
+rows.inc     the characters of a row of balls for each of its 12 places (the fill of the balls)
 notes.inc    SID frequencies of 96 notes (PAL clock)
-path.inc     the way of the balls through the tube; const.inc its constants
+path.inc     the way of the balls; const.inc the constants of the rows
 """
 import math
 import os
@@ -28,7 +29,7 @@ def inside(x, y, grow=0.0):
     return ((x - CX) / (RX + grow)) ** 2 + ((y - CY) / (RY + grow)) ** 2 <= 1.0
 
 
-def ball(eyes="open", mouth="smile"):
+def ball(eyes="open", mouth="smile", look=0):
     line = [[0] * W for _ in range(H)]          # hires, black
     fill = [[0] * (W // 2) for _ in range(H)]   # multicolour pixel pairs
     for y in range(H):
@@ -49,7 +50,7 @@ def ball(eyes="open", mouth="smile"):
                     fill[y][p] = WHITE
         for left in (8, 14):
             for y in range(8, 11):
-                for x in (left, left + 1):
+                for x in (left + look, left + look + 1):
                     line[y][x] = 1
     else:                                       # closed: ^ ^
         for left in (6, 14):
@@ -73,7 +74,7 @@ def ball(eyes="open", mouth="smile"):
 
 
 def burst(step):
-    """Four steps: star, ring, drops, sparks."""
+    """Four steps: star, ring, drops, sparks. Only the fill: in a row a ball has one sprite."""
     line = [[0] * W for _ in range(H)]
     fill = [[0] * (W // 2) for _ in range(H)]
     for y in range(H):
@@ -90,73 +91,60 @@ def burst(step):
                 fill[y][p] = BODY
             elif step == 3 and 0.84 < r < 1.0 and spike > 0.9:
                 fill[y][p] = BODY
-            # white sparks between the spikes, hires
-            if step in (1, 2) and spike < 0.03 and 0.55 + 0.15 * step < r < 0.75 + 0.15 * step:
-                line[y][x] = 1
+            # white sparks between the spikes
+            if step in (1, 2) and spike < 0.06 and 0.55 + 0.15 * step < r < 0.75 + 0.15 * step:
+                fill[y][p] = WHITE
     return line, fill
 
 
 def sprite_bytes(frame):
+    """The outline and the fill, 64 bytes each."""
     line, fill = frame
     a, b = [], []
     for y in range(H):
         for c in range(3):
             a.append(sum(line[y][c * 8 + i] << (7 - i) for i in range(8)))
             b.append(sum(fill[y][c * 4 + i] << (6 - 2 * i) for i in range(4)))
-    return a + [0] + b + [0]
+    return a + [0], b + [0]
 
 
-FRAMES = [
-    ball(),                                 # 0 normal
-    ball(eyes="closed"),                    # 1 blink
-    ball(mouth="open"),                     # 2 flying, laughing
-    burst(0), burst(1), burst(2), burst(3)  # 3-6
-]
+PAIRS = [ball(), ball(eyes="closed"), ball(mouth="open")]
+SPRITES = [half for frame in PAIRS for half in sprite_bytes(frame)]     # 0-5
+SPRITES.append(sprite_bytes(ball(look=-2))[0])                          # 6: looks aside
+SPRITES += [sprite_bytes(burst(n))[1] for n in range(4)]                # 7-10
 
 
-# ---------------------------------------------------------------- the tube
+# ---------------------------------------------------------------- the three rows
+# Pixels of the screen. The balls come from the left, run through a row, vanish in a pipe and come
+# back in the next row. The last row is shorter: it ends above the middle ball.
 
-PITCH = 12              # path units between two balls; a unit is 2 pixels
-SLOPE = 19.0            # degrees: how flat the tube may be. Four balls fit on a raster line, so
-                        # ball n + 4 must be well below ball n (checked in make_path)
-START = (4.0, 44.0)     # sprite position at the left edge of the screen
-LANE_X, LAST_Y = 172.0, 173.0   # the end of the tube, above the middle ball
-SHOT_Y = 209.0          # the path goes on down to the middle ball
-TURN, BEND = 22.0, 20.0 # radius of the turn on the right and of the last bend
-STRAIGHT = 4.0          # straight down before the end
+PITCH = 12              # places between two balls; a place is 2 pixels
+TOPS = (3, 8, 13)       # first character row of each row of balls
+LEFT, RIGHT = 32, 200   # the window between the pipes: 7 balls
+END = 176               # right end of the last row
+PIPE = 24               # width of a pipe; its inner 8 pixels are the white rim
+COLS = 28               # columns 0 to 27 are drawn again when a row moves
+LANE = 148              # left edge of the last place and of the fired ball
+SHOT_Y = 209            # sprite line of the middle ball
+BEND = (12, 14)         # places hidden in the two bends. With these the three rows reach a new
+                        # column on different ticks, so only one is drawn in full in a tick
 
 
 def make_path():
-    """Slanting to the right, a turn, slanting to the left, a bend, straight down."""
-    a = math.radians(SLOPE)
-    drop = LAST_Y - START[1] - STRAIGHT - 2 * TURN * math.cos(a) - BEND * math.cos(a)
-    total = drop / math.sin(a)
-    diff = (LANE_X - START[0] + BEND * (1 - math.sin(a))) / math.cos(a)
-    right, left = (total + diff) / 2, (total - diff) / 2
-    if left < 0:                        # no room for the way back
-        left, right = 0.0, diff
-    legs = ((right, SLOPE, SLOPE),
-            (math.radians(180 - 2 * SLOPE) * TURN, SLOPE, 180 - SLOPE),
-            (left, 180 - SLOPE, 180 - SLOPE),
-            (math.radians(90 - SLOPE) * BEND, 180 - SLOPE, 90.0))
-    x, y = START
-    fine = [START]                      # a point every 1/20 pixel
-    for length, a0, a1 in legs:
-        n = int(round(length * 20))
-        for i in range(n):
-            a = math.radians(a0 + (a1 - a0) * (i + 0.5) / n)
-            x, y = x + length / n * math.cos(a), y + length / n * math.sin(a)
-            fine.append((x, y))
-    assert abs(x - LANE_X) < 0.5 and y <= LAST_Y, "the tube ends at %.1f, %.1f" % (x, y)
-    while y < SHOT_Y:
-        y += 0.05
-        fine.append((LANE_X, y))
-    # whole units, so that one of them is the end of the tube
-    last = next(i for i, p in enumerate(fine) if p[1] >= LAST_Y and p[0] == LANE_X)
-    units = fine[last % 40::40]
-    gaps = [b[1] - a[1] for a, b in zip(units, units[4 * PITCH:]) if b[1] < SHOT_Y - 12]
-    assert min(gaps) >= 30, "tube too flat: %.1f lines for four balls" % min(gaps)
-    return units, last // 40, min(gaps)
+    """Sprite positions of all places; the places where the rows begin; the last place."""
+    ys = [50 + 8 * top for top in TOPS]
+    in_x, out_x = LEFT, RIGHT + 24              # hidden behind the left / right pipe
+    units = [(in_x + 2 * n, ys[0]) for n in range(96)]
+    units += [(out_x, ys[0] + (ys[1] - ys[0]) * n // BEND[0]) for n in range(BEND[0])]
+    second = len(units)
+    units += [(out_x - 2 * n, ys[1]) for n in range(96)]
+    units += [(in_x, ys[1] + (ys[2] - ys[1]) * n // BEND[1]) for n in range(BEND[1])]
+    third = len(units)
+    units += [(x, ys[2]) for x in range(in_x, LANE + 24, 2)]
+    last = len(units)
+    units += [(LANE + 24, y) for y in range(ys[2], SHOT_Y + 1, 2)]
+    assert last % PITCH == 0 and second % PITCH == 0, "the stream must rest at whole places"
+    return units, second, third, last
 
 
 # ---------------------------------------------------------------- characters
@@ -206,6 +194,8 @@ def cloud(x0, y0):
     blobs = ((14, 18, 12), (30, 12, 13), (46, 17, 11), (57, 21, 8))
 
     def test(x, y):
+        if y < 0:
+            return False
         x, y = x - x0, y - y0
         return y < 25 and (y > 16 and 8 <= x <= 60) or y < 25 and any((x - bx) ** 2 + (y - by) ** 2 < r * r for bx, by, r in blobs)
     draw_shape(test, 1, range(40), range(25))
@@ -225,43 +215,101 @@ def hills_cut(x, y):
     return hills(x, y + (x % 8 in (1, 6)) * 2)
 
 
-def mouth():
-    """The pipe the tube comes out of, at the left edge. Multicolour: 2 = $d023 black, 3 = the
-    cell's colour. No 1: that counts as background, and the balls must pass behind the pipe."""
-    for row in range(5):
-        for col in range(4):
-            pattern = []
-            for y in range(row * 8, row * 8 + 8):
-                byte = 0
-                for x in range(col * 4, col * 4 + 4):
-                    low, rim = (37, True) if x >= 11 else (31, False)
-                    if y > low:
-                        v = 0
-                    elif y == low or x in (11, 15) or rim and y == 0:
-                        v = 2
-                    else:
-                        shade = y - (low - 9)           # darker at the bottom
-                        v = 2 if (x + y) % 2 == 0 and (shade > 4 or shade > 0 and y % 2) else 3
-                    byte = byte << 2 | v
-                pattern.append(byte)
+# colour values of multicolour characters
+PINK_C, WHITE_C, OWN_C = 1, 2, 3        # $d022, $d023, the colour RAM
+GREEN, PURPLE = 8 + 5, 8 + 4            # colours of the pipes
+
+
+def pipe_pixel(x, right):
+    """A pipe beside a row: the body with a shine, then the rim."""
+    d = LEFT - 1 - x if x < LEFT else x - right         # from the window outwards
+    if not 0 <= d < PIPE:
+        return None
+    return WHITE_C if d < 8 or (x < LEFT and 12 <= x < 14) or (x > LEFT and 12 <= d < 14) else OWN_C
+
+
+def cell(grid, x, y):
+    return [sum(grid(x + 2 * p, y + n) << (6 - 2 * p) for p in range(4)) for n in range(8)]
+
+
+def draw_pipes():
+    """The lines between the rows of balls; the rows themselves are drawn by the game."""
+    # x, first and last line, colour; the rims stand on the rows
+    pipes = ((8, 18, 53, GREEN), (RIGHT, 18, 93, PURPLE), (8, 58, 133, PURPLE), (END, 98, 133, PURPLE))
+
+    def pixel(x, y):
+        for n, top in enumerate(TOPS):
+            right = END if n == 2 else RIGHT
+            in_rim = LEFT - 8 <= x < LEFT or right <= x < right + 8
+            if in_rim and top * 8 - 4 <= y < top * 8 + 28:
+                return WHITE_C
+            if LEFT <= x < (LANE - 4 if n == 2 else right) and y - top * 8 in (-2, -1, 24, 25) \
+                    or n == 2 and LEFT <= x < right and y - top * 8 in (-2, -1):
+                return WHITE_C
+        if 130 <= y < 144 and x in (LANE - 6, END):                     # into the last row
+            return WHITE_C
+        for x0, y0, y1, _ in pipes:
+            if x0 <= x < x0 + PIPE and y0 <= y <= y1:
+                outer = x - x0 if x0 < 100 else x0 + PIPE - 2 - x       # round corners outside
+                edge = min(y - y0, y1 - y)
+                if outer + edge < 5:
+                    return 0
+                if edge < 6 and outer >= PIPE - 8:                      # beside the rim
+                    return 0
+                return WHITE_C if outer == (4 if x0 < 100 else 10) else OWN_C
+        return 0
+
+    for row in (2, 6, 7, 11, 12, 16, 17):
+        for col in range(COLS):
+            pattern = cell(pixel, col * 8, row * 8)
             if any(pattern):
-                put(col, row, pattern, 8 + 4)
+                green = col < 4 and row * 8 < 56
+                put(col, row, pattern, GREEN if green else PURPLE)
 
 
-def tube(units):
-    """White rails on both sides of the way, 13.5 to 15.5 pixels from its middle."""
-    near, far = set(), set()
-    for sx, sy in units:
-        cx, cy = sx - 24 + 11.5, sy - 50 + 10.0
-        for y in range(max(0, int(cy) - 17), min(144, int(cy) + 18)):
-            for x in range(max(0, int(cx) - 17), int(cx) + 18):
-                d = math.hypot(x - cx, y - cy)
-                if d < 13.5:
-                    near.add((x, y))
-                elif d < 15.5:
-                    far.add((x, y))
-    rails = far - near
-    draw_shape(lambda x, y: (x, y) in rails, 1, range(40), range(18))
+def row_tables():
+    """What a row of balls looks like at its 12 places: 3 lines of characters, the ball each column
+    belongs to (8, 9: the pipes), the characters without a ball. Returns them for a window that
+    ends at RIGHT and one that ends at END. The outline of a ball is a sprite (src/irq.asm)."""
+    line, fill = ball()
+    conv = {0: 0, WHITE: WHITE_C, BODY: OWN_C, PINK: PINK_C}
+    tables = []
+    for right in (RIGHT, END):
+        blocks = []
+        for place in range(PITCH):
+            shift = 2 * place % 8               # what $d016 adds
+            balls, owner = {}, {}
+            for j in range(8):
+                x0 = LEFT - 24 + 2 * place + 24 * j
+                for c in range(3):
+                    owner[(x0 - shift) // 8 + c] = j
+                # the sprites of the cut balls at both ends are behind the characters: leave holes
+                # where they are black
+                behind = j == 0 or j == 7
+                for y in range(H):
+                    for p in range(12):
+                        black = behind and line[y][2 * p] and line[y][2 * p + 1]
+                        balls[x0 + 2 * p, y + 1] = 0 if black else conv[fill[y][p]]
+
+            def empty(x, y):
+                return pipe_pixel(x, right) or 0
+
+            def full(x, y):
+                pipe = pipe_pixel(x, right)
+                if pipe is not None:
+                    return pipe
+                return balls.get((x, y), 0) if LEFT <= x < right else 0
+
+            xs = [8 * c + shift for c in range(COLS)]
+            for r in range(3):
+                blocks += [chars.code(cell(full, x, 8 * r)) for x in xs]
+            for c, x in enumerate(xs):
+                own = any(pipe_pixel(x + p, right) == OWN_C for p in range(0, 8, 2))
+                side = 8 if x < LEFT else 9
+                blocks.append(side if own else owner.get(c, side))
+            blocks += [chars.code(cell(empty, x, 0)) for x in xs]
+        tables.append(blocks)
+    return tables
 
 
 HEART = """
@@ -297,18 +345,21 @@ def heart_codes(full):
             for r in range(2) for c in range(2)]
 
 
-def build_map(units):
-    """Returns the first character code of the tube: the title screen goes without it."""
-    cloud(124, 4)
-    cloud(236, 84)
+def build_map(game):
+    """The landscape; with the pipes for the game. Returns screen codes and colours."""
+    screen[:] = [32] * 1000
+    colour[:] = [1] * 1000
     draw_shape(hills_cut, 5, range(40), range(19, 25))
-    first = chars.free[0]
-    chars.codes = {bytes(8): 32}        # no sharing with the landscape
-    tube(units)
-    mouth()
-    for col in range(17, 23):
-        put(col, 18, [0, 0, 0x7E, 0x7E, 0x7E, 0, 0, 0], 2)
-    return first
+    if game:
+        cloud(236, -1)
+        cloud(12, 135)
+        draw_pipes()
+        for col in range(17, 23):
+            put(col, 18, [0x7E, 0x7E, 0x7E, 0, 0, 0, 0, 0], 2)
+    else:
+        cloud(124, 7)
+        cloud(236, 87)
+    return list(screen), list(colour)
 
 
 # ---------------------------------------------------------------- output
@@ -325,22 +376,19 @@ def write(name, text):
 
 def main():
     os.makedirs(BUILD, exist_ok=True)
-    write("sprites.inc", "".join(rows(sprite_bytes(f)) for f in FRAMES))
+    write("sprites.inc", "".join(rows(half) for half in SPRITES))
     full, empty = heart_codes(True), heart_codes(False)
-    units, last, gap = make_path()
-    first = build_map(units)
-    seen = next(i for i, p in enumerate(units) if round(p[0]) > 31)     # out of the pipe
-    hidden = next(i for i in range(last % PITCH, last, PITCH) if i + PITCH >= seen)
-    constants = {"PITCH": PITCH, "LAST": last, "VISIBLE": seen, "HIDDEN": hidden,
-                 "SHOT_S": len(units) - 1, "MAXBALLS": (last + PITCH - seen) // PITCH + 1,
-                 "TUBE_FIRST": first}
-    write("path.inc", "path_x:\n" + rows([round(p[0]) for p in units]) +
-          "path_y:\n" + rows([round(p[1]) for p in units]))
+    units, second, third, last = make_path()
+    maps = build_map(True) + build_map(False)
+    tables = row_tables()
+    constants = {"PITCH": PITCH, "LAST": last // PITCH, "SECOND": second, "THIRD": third,
+                 "SHOT_S": len(units) - 1, "LEFT": LEFT, "COLS": COLS}
+    write("path.inc", "path_x:\n" + rows([p[0] for p in units]) + "path_y:\n" + rows([p[1] for p in units]))
     write("const.inc", "".join("%s = %d\n" % c for c in constants.items()))
-    print("tube: %d units, %d balls at most, four balls take %.1f lines or more"
-          % (last, constants["MAXBALLS"], gap))
+    write("rows.inc", "row_window:\n" + rows(tables[0], COLS) + "row_end:\n" + rows(tables[1], COLS))
     write("chars.inc", "".join(rows(chars.data.get(c, bytes(8)), 8) for c in range(64, 256)))
-    write("map.inc", "map_screen:\n" + rows(screen, 40) + "map_colour:\n" + rows(colour, 40))
+    write("map.inc", "".join("%s:\n%s" % (n, rows(m, 40)) for n, m in
+                             zip(("game_screen", "game_colour", "title_screen", "title_colour"), maps)))
     hz = [440.0 * 2 ** ((n - 57) / 12.0) for n in range(96)]
     sid = [min(65535, round(f * 16777216 / 985248)) for f in hz]
     write("notes.inc", "note_lo:\n" + rows([v & 255 for v in sid]) +

@@ -1,9 +1,9 @@
 # ultimate-64-fireballs: a colour matching game for a small child
 
 ## What this is
-A very simple C64 game in **6502 assembly**: a stream of coloured balls rolls down a long
-curved tube, the child slides the row of colours at the bottom (joystick left/right) and fires the
-middle one up the tube (fire). Balls of the same colour pop. The target is a **stock 1 MHz PAL or NTSC C64**: no turbo, no REU, one SID.
+A very simple C64 game in **6502 assembly**: a stream of coloured balls runs through three rows joined by
+pipes, the child slides the row of colours at the bottom (joystick left/right) and fires the middle one at
+the stream (fire). Balls of the same colour pop. The target is a **stock 1 MHz PAL or NTSC C64**: no turbo, no REU, one SID.
 
 ## Working rules
 - Reply in the user's language (Slovak or English). Code, comments, commit messages and docs in
@@ -58,11 +58,20 @@ with 64tass (`tools/64tass`) to `build/fireballs.prg` and `build/fireballs.lbl`.
   minute), checks the rules and saves pictures. For PAL / NTSC and the three modes at once start six
   instances (own flash copy and ports each) and run six tests in parallel.
 
-## The tube
-`make_path` in `tools/gen_art.py` draws it and writes the table of ball positions. Its shape is
-limited by the sprites: a ball is two sprites, so four balls fit on a raster line, and ball n + 4
-must be at least 30 lines below ball n. The generator stops with a message if a shape is too flat.
+## The rows
+- A ball in a row is one hires sprite (outline, pupils, mouth) over 3 x 3 multicolour characters (the
+  fill). So 8 balls fit on a raster line. This was the user's idea; `experiments/` has the tests.
+- Each row is moved by `$d016` in its own raster split, so a row must be horizontal and nothing else may
+  stand on its raster lines. The bends are hidden in pipes.
+- `tools/gen_art.py` makes the 12 pictures of a row (`row_tables`) and the way of the balls (`make_path`).
+  190 of 192 characters are used.
+- A tick first draws the rows ("commit"), before the beam comes to them. Only one row is drawn in full in
+  a tick: `BEND` in `gen_art.py` sees to that.
+
+## Branches
+- `main`: three rows. `curved-tube`: the first version, a slanting tube of balls made of two sprites.
 
 ## Code
-See the comment at the top of `main.asm` for the memory map and the sprite multiplexer.
-Time of the worst play tick, from line 250 (measured, ue2emu, 1 MHz): PAL 114 of 312 lines, NTSC 144 of 263.
+See the comments at the top of `main.asm` (memory map) and `src/irq.asm` (what happens at which line).
+Measured in ue2emu at 1 MHz, from line 250: worst play tick PAL 224 of 312 lines, NTSC 226 of 263; rows
+drawn after 64 lines at most, of 123 (PAL) and 74 (NTSC) that there are. There is little room left on NTSC.

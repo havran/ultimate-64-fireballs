@@ -1,21 +1,20 @@
 ; The game.
-; The way of the balls is a table of sprite positions, path_x / path_y, one every 2 pixels from the
-; pipe (0) to the end of the tube (LAST) and on to the middle ball (SHOT_S). Place = index.
-; The stream is a ring of 16 balls; ring[front] is the lowest one, at place fs, the others stand
-; PITCH apart behind it. It stops at places HIDDEN + k * PITCH. From LAST there is no further step:
-; the stream has reached the line and costs a heart. Places below VISIBLE are inside the pipe.
+; The stream rests at places 0 to LAST, PITCH units of 2 pixels apart: in the first row 1 to 7, in the
+; second 10 to 16, in the third 18 to 24; those between are hidden in the bends, 0 in the pipe.
+; The stream is a ring of 32 balls; ring[front] is the first one, at place fn or "glide" units before it,
+; the others stand behind it without gaps. From LAST there is no further step: the stream has
+; reached the line and costs a heart.
+; The fired ball runs the other way through path_x / path_y, one entry a unit, from SHOT_S down.
 
-QUICK   = HIDDEN + 4 * PITCH    ; before this the stream comes without pauses
-SHOT_V  = 5             ; places a tick
+QUICK   = 14            ; before this place the stream comes without pauses
+SHOT_V  = 6             ; units a tick
 LANE_X  = 172
 SMALL_Y = 221           ; the colours not chosen, on the ground
 SPACING = 64            ; between the colours
 SLIDE_V = 8
 
-ring:    .fill 16, 0
+ring:    .fill 32, 0
 col_tab: .byte 2, 7, 6, 5, 4            ; red, yellow, blue (green, purple for later)
-behind:  .byte range(MAXBALLS) * PITCH
-    .cerror MAXBALLS > 14, "more balls than the ring can hold"
 waits:   .byte 100, 88, 77, 67, 58, 50, 43, 37, 32, 27, 23, 20      ; ticks between steps
 NWAITS = * - waits
         .byte 212                       ; EASY: half the speed of the first one above
@@ -47,21 +46,30 @@ play_init:
     sta last_col
     sta run_len
     sta front
+    sta fn
+    sta pop_lost
     ldx mode
     lda first_level,x
     sta level
     lda #3
     sta hearts
-    lda #HIDDEN
-    sta fs
-    lda #PLAY_ROW
+    sta force
+    .if MEASURE
+    lda #2
+    sta m_skip
+    .endif
+    lda #17
     sta score_row
-    ldx #15
+    lda #26
+    sta score_col
+    lda #6
+    sta heart_row
+    ldx #31
 -   jsr new_ball
     sta ring,x
     dex
     bpl -
-    jsr draw_map
+    jsr draw_game
     jsr draw_score
     jsr draw_hearts
     lda #0              ; drawing took some frames: do not catch up
@@ -112,6 +120,7 @@ _moved:
     beq +
     rts
 +   jsr draw_line
+    jsr score_step
     jmp show
 
 ; ---- joystick: the row of colours goes the way the stick is pushed
@@ -166,8 +175,10 @@ _fire:
     sta want
     lda sel
     sta scol
-    lda #SHOT_S
+    lda #<SHOT_S
     sta ss
+    lda #>SHOT_S
+    sta ss+1
     lda #1
     sta shot
     lda #8
@@ -185,10 +196,9 @@ stream:
 +   lda glide
     beq _rest
     dec glide
-    inc fs
     rts
 _rest:
-    lda fs
+    lda fn
     cmp #QUICK
     bcc _step
     dec pause
@@ -207,17 +217,19 @@ _sound:
 _step:
     lda #PITCH
     sta glide
+    inc fn
     ldx level
     lda waits,x
     sta pause
 _done:
     rts
 
-; the whole visible stream pops, without points
+; the whole stream pops, quickly and without points
 lose_heart:
-    lda #MAXBALLS
-    sta pop_n
-    sta pop_lost
+    ldx fn
+    inx
+    stx pop_n
+    stx pop_lost
     lda #0
     sta pop_t
     sta laugh
@@ -227,7 +239,7 @@ lose_heart:
     ldx #S_LOSE
     jmp snd_play
 
-; ---- pop_n balls burst, one every four ticks from the bottom up
+; ---- pop_n balls burst from the first one on, one every four ticks, or two if a heart is lost
 popping:
     lda pop_lost
     bne _wait
@@ -251,8 +263,10 @@ _wait:
     inc pop_t
     lda pop_n
     asl
+    ldx pop_lost
+    bne +
     asl
-    clc
++   clc
     adc #8
     cmp pop_t
     bcs _done
@@ -263,28 +277,22 @@ _out:
     sta ring,x
     inx
     txa
-    and #15
+    and #31
     sta front
-    lda fs
-    sec
-    sbc #PITCH
-    bcc _top
-    cmp #HIDDEN
-    bcs _keep
-_top:
+    dec fn
+    bpl _keep
     lda #0
     sta glide
-    lda #HIDDEN
+    sta fn
 _keep:
-    sta fs
     dec pop_n
     bne _out
     lda pop_lost
     beq _done
     lda #0
     sta pop_lost
-    lda #HIDDEN
-    sta fs
+    sta fn
+    sta glide
     lda hearts
     bne _done
     jmp over_init
@@ -306,7 +314,7 @@ add_point:
     sta score,x
     dex
     bpl -
-+   jsr draw_score
++
 _level:
     ldx mode
     lda faster_at,x
@@ -335,7 +343,7 @@ fly:
     beq _none
     dex
     beq _up
-    ; 2: bounced off, rolls back faster and faster
+    ; 2: rolls back, faster and faster
     lda fc
     and #3
     bne +
@@ -344,50 +352,58 @@ fly:
     clc
     adc sv
     sta ss
-    cmp #SHOT_S
+    bcc +
+    inc ss+1
++   cmp #<SHOT_S
+    lda ss+1
+    sbc #>SHOT_S
     bcc _none
     lda #0
     sta shot
 _none:
     rts
 _up:
-    lda fs              ; it touches here
-    clc
-    adc #PITCH-1
+    ldx fn              ; it touches the first ball here
+    lda touch_lo,x
+    sec
+    sbc glide
     sta t0
+    lda touch_hi,x
+    sbc #0
+    sta t1
     lda ss
     sec
     sbc #SHOT_V
     sta ss
-    cmp t0
+    bcs +
+    dec ss+1
++   cmp t0
+    lda ss+1
+    sbc t1
     bcs _none
     lda t0
     sta ss
-    lda pop_n           ; others still pop: wait below them
+    lda t1
+    sta ss+1
+    lda pop_n           ; others still pop: wait behind them
     bne _none
     ldx front
     lda ring,x
     cmp scol
     bne _wrong
-    ; the same colour: count the run
+    ; the same colour: count the run, also through the bends
     lda #0
     sta shot
     sta pop_t
     sta pop_lost
-    lda fs
-    sta t0
 _count:
     inc pop_n
-    lda t0
-    sec
-    sbc #PITCH
-    bcc _hit
-    cmp #VISIBLE
-    bcc _hit            ; hidden balls do not count
-    sta t0
+    lda pop_n
+    cmp fn              ; place 0 is in the pipe: it does not count
+    bcs _hit
     inx
     txa
-    and #15
+    and #31
     tax
     lda ring,x
     cmp scol
@@ -406,33 +422,36 @@ _wrong:
     sta sv
     ldx #S_BOING
     jmp snd_play
-_stick:                 ; it becomes the lowest ball
+_stick:                 ; it becomes the first ball
     ldx front
     dex
     txa
-    and #15
+    and #31
     sta front
     tax
     lda scol
     sta ring,x
     lda #0
     sta shot
-    lda fs
-    clc
-    adc #PITCH
-    sta fs
+    inc fn
+    lda fn
     cmp #LAST+1
     bcc +
     jmp lose_heart
 +   ldx #S_STICK
     jmp snd_play
 
+touch_lo: .byte <(range(LAST+2) * PITCH + PITCH-1)
+touch_hi: .byte >(range(LAST+2) * PITCH + PITCH-1)
+
 ; ---- the red line blinks while a ball lies on it
 draw_line:
     ldy #2
-    lda fs
+    lda fn
     cmp #LAST
     bcc +
+    lda glide
+    bne +
     lda fc
     and #8
     beq +
@@ -444,77 +463,105 @@ draw_line:
     bpl -
     rts
 
-; ---- the list of objects, from top to bottom
+; ---- the tables of the next picture: three rows, then the objects at the bottom
 show:
-    ldx #MAXBALLS-1     ; number in the stream
-_ball:
-    stx t3
-    lda fs
-    sec
-    sbc behind,x
-    bcc _skip
-    cmp #VISIBLE
-    bcs +
-_skip:
-    jmp _next
-+   tay
-    lda path_x,y
-    sta t0
-    lda path_y,y
-    sta t1
-    cpx pop_n
-    bcs _normal
-    txa                 ; popping: its own time, pop_t - 4 * number
-    asl
-    asl
-    eor #$ff
-    sec
-    adc pop_t
-    bmi _scared
-    cmp #12
-    bcs _next
-    tay
-    lda burst_frame,y
-    sta t2
-    jsr ball_colour
-    ora #$10            ; white sparks
-    bne _add
-_scared:
-    lda #F_OPEN
-    bne _face
-_normal:
-    jsr blink
-    cpx #0
-    bne _face
-    ldy laugh
-    beq _face
-    lda #F_OPEN
-_face:
-    sta t2
-    jsr ball_colour
-_add:
-    ldx #0
-    jsr add_object
-_next:
-    ldx t3
-    dex
-    bmi +
-    jmp _ball
-+
-    ; the fired ball
+    ldx nxt_base
+    lda #1
+    sta z_play,x
+
+    ; where is the fired ball?
+    lda #$ff
+    sta sh_row
     lda shot
-    beq _chosen
+    beq _rows
     ldy ss
+    lda ss+1
+    bne _high
     lda path_x,y
-    sta t0
+    sta sh_x
     lda path_y,y
-    sta t1
-    lda #F_OPEN
-    sta t2
-    ldx scol
-    lda col_tab,x
+    sta sh_y
     ldx #0
-    jsr add_object
+    cpy #96
+    bcc _found
+    inx
+    cpy #SECOND
+    bcc _rows
+    cpy #SECOND+96
+    bcc _found
+    inx
+    cpy #THIRD
+    bcs _found
+    bcc _rows
+_high:
+    lda path_x+256,y
+    sta sh_x
+    lda path_y+256,y
+    sta sh_y
+    ldx #2
+_found:
+    stx sh_row
+
+_rows:
+    ; the first row: place p of the ball in front, then + 12 for every ball to the right
+    lda #$ff
+    sta b_step
+    ldx fn
+    lda glide
+    beq +
+    dex
+    lda #PITCH
+    sec
+    sbc glide
++   stx b_k
+    ldx #0
+    jsr build_row
+    ; the second runs left, older balls to the left
+    lda fn
+    sec
+    sbc #17
+    tax
+    lda glide
+    cmp #PITCH
+    bcc +
+    dex
+    lda #0
++   stx b_k
+    ldx #1
+    stx b_step
+    jsr build_row
+    ; the third
+    lda #$ff
+    sta b_step
+    lda fn
+    sec
+    sbc #19
+    tax
+    lda #10
+    sec
+    sbc glide
+    bcs +
+    dex
+    adc #PITCH          ; C = 0
++   stx b_k
+    ldx #2
+    jsr build_row
+    lda #0
+    sta force
+
+    ; the fired ball in the third row or below it: sprites 6 and 7
+    lda sh_row
+    cmp #2
+    bne _chosen
+    ldy nxt_base
+    lda sh_y
+    sta z_y,y
+    lda o_on,y
+    ora #$c0
+    sta o_on,y
+    lda o_pri,y
+    ora #$c0
+    sta o_pri,y
 _chosen:                ; the colour in the middle: big, but small while it moves or after a shot
     lda slide
     ora reload
@@ -554,7 +601,10 @@ _others:                ; its neighbour on the side the row moves to
     ldx #1
     ldy #1
     jsr put_outer
-    lda slide           ; and the one pushed off the end goes down into it
+    lda sh_row          ; and the one pushed off the end goes down into it
+    cmp #2              ; (its sprites may be busy with the fired ball)
+    beq +
+    lda slide
     beq +
     lda #SPACING
     sec
@@ -634,20 +684,311 @@ blink:
 +   rts
 blink_at: .byte 0, 37, 90, 61, 14, 110, 75, 45, 22, 100, 68, 6, 83, 54
 
-; colour of ball X of the stream in A
-ball_colour:
+; ---- row X: A = units the balls have moved, b_k = number of the ball at its left end, b_step = 1
+; or $ff: the next one's number
+build_row:
+    stx b_row
+    sta b_place
     txa
+    asl
+    asl
+    asl
+    ora nxt_base
+    tay
+    lda b_place
+    asl
     clc
+    adc #LEFT           ; the left one starts hidden, 24 pixels left of the window
+    .for i in range(8)
+    sta z_x+i,y
+    adc #24
+    .next
+    lda #8
+    sta b_j
+_ball:
+    lda b_k
+    bmi _none
+    cmp fn
+    beq +
+    bcs _none           ; not yet there
++   clc
     adc front
-    and #15
-    tay
-    lda ring,y
-    tay
-    lda col_tab,y
+    and #31
+    sta b_r
+    lda b_k
+    cmp pop_n
+    bcc _popping
+    ldx b_r             ; calm: looks aside now and then
+    lda look_at,x
+    adc fc              ; C = 1
+    and #127
+    cmp #14
+    bcs _calm
+    ldx b_j             ; not at the ends: the fill has holes there
+    dex
+    beq _calm
+    cpx #7
+    beq _calm
+    lda #F_LOOK
+    bne +
+_calm:
+    lda #F_NORMAL
++   ldx b_k
+    bne _put
+    ldx laugh
+    beq _put
+_scared:
+    lda #F_OPEN
+_put:
+    sta z_p,y
+    ldx b_r
+    lda ring,x
+    tax
+    lda col_tab,x
+    ora #8              ; multicolour
+    sta z_ball,y
+    lda #0
+    sta z_c,y
+    clc
+    ror b_mc
+    sec
+_bit:
+    ror b_on
+    iny
+    lda b_k
+    clc
+    adc b_step
+    sta b_k
+    dec b_j
+    bne _ball
+    jmp _whole
+_none:
+    lda #0
+    sta z_ball,y
+    clc
+    ror b_mc
+    clc
+    bcc _bit
+_popping:               ; its own time: pop_t - 4 * number, or 2 * if a heart is lost
+    lda b_k
+    asl
+    ldx pop_lost
+    bne +
+    asl
++   eor #$ff
+    sec
+    adc pop_t
+    bmi _scared
+    cmp #12
+    bcs _none
+    tax
+    lda burst_frame,x
+    sta z_p,y
+    ldx b_r
+    lda ring,x
+    tax
+    lda col_tab,x
+    sta z_c,y
+    lda #0
+    sta z_ball,y
+    sec
+    ror b_mc
+    sec
+    bcs _bit
+
+_whole:                 ; Y = index of the row + 8
+    ; what has changed since the row was drawn last?
+    tya
+    eor #LIST
+    tax
+    lda force
+    bne _full_far
+    sta b_r             ; number of the ball that has changed + 1, $ff: more than one
+    .for i in range(8)
+    lda z_ball-8+i,y
+    cmp z_ball-8+i,x
+    beq +
+    lda #i+1
+    jsr _differs
++
+    .next
+    lda b_r
+    bpl +
+_full_far:
+    jmp _full
+_differs:
+    sta t1
+    lda b_r
+    beq _one_ball
+    lda #$ff
+    sta t1
+_one_ball:
+    lda t1
+    sta b_r
     rts
++
+    lda b_row
+    ora act_base
+    tax
+    lda z_place,x
+    eor b_place
+    beq +
+    and #$fc            ; a new column?
+    bne _full
+    lda #1              ; only the ends
++   sta t0
+    lda b_r
+    beq _same
+    asl                 ; first column of the ball: 1 + 3 * number + place / 4
+    adc b_r
+    sta t1
+    lda b_place
+    lsr
+    lsr
+    clc
+    adc t1
+    sec
+    sbc #2
+    sta t1
+    lda #4
+_same:
+    ora t0
+    jmp _known
+_full:
+    lda #2
+_known:
+    pha
+    lda b_row
+    ora nxt_base
+    tax
+    pla
+    sta z_upd,x
+    lda t1
+    sta z_from,x
+    lda b_place
+    sta z_place,x
+    asl
+    and #7
+    ora #$18
+    sta z_fine,x
+    lda #%10000001      ; the balls at both ends are cut by the pipes,
+    ldy b_place
+    bne +
+    lda #%00000001      ; at rest the right one is free
++   sta b_pri
+    txa                 ; Y = index of the row + 8 again
+    and #LIST
+    sta b_r
+    lda b_row
+    adc #1              ; C = 0
+    asl
+    asl
+    asl
+    ora b_r
+    tay
+    ; the fired ball, if it is here
+    lda sh_row
+    cmp b_row
+    bne _store
+    ldx scol
+    lda col_tab,x
+    ldx b_row
+    beq _first
+    dex
+    beq _second
+    sta z_c-8+7,y       ; the third row has only six balls
+    jsr put_shot_67
+    jmp _store
+_first:                 ; comes from the right; next to the last ball there is room for the fill only
+    bit b_on
+    bmi _store
+    sta z_c-8+7,y
+    bvc +
+    jsr put_shot_7
+    jmp _store
++   jsr put_shot_67
+    jmp _store
+_second:                ; comes from the left
+    pha
+    lda b_on
+    lsr
+    bcs _no_room
+    lsr
+    pla
+    bcs _one
+    sta z_c-8+1,y
+    lda #0
+    sta z_c-8,y
+    lda #F_OPEN
+    sta z_p-8,y
+    lda #F_OPEN+1
+    sta z_p-8+1,y
+    lda sh_x
+    sta z_x-8,y
+    sta z_x-8+1,y
+    lda b_on
+    ora #%00000011
+    sta b_on
+    lda b_mc
+    ora #%00000010
+    sta b_mc
+    lda #%10000011
+    sta b_pri
+    bne _store
+_one:
+    sta z_c-8,y
+    lda #F_OPEN+1
+    sta z_p-8,y
+    lda sh_x
+    sta z_x-8,y
+    inc b_on
+    inc b_mc
+    bne _store
+_no_room:
+    pla
+_store:
+    lda b_row
+    ora nxt_base
+    tax
+    lda b_on
+    sta z_on,x
+    lda b_mc
+    sta z_mc,x
+    lda b_pri
+    sta z_pri,x
+    rts
+
+; the fired ball in sprites 6 (outline) and 7 (fill), or the fill alone
+put_shot_67:
+    lda #0
+    sta z_c-8+6,y
+    lda #F_OPEN
+    sta z_p-8+6,y
+    lda sh_x
+    sta z_x-8+6,y
+    lda b_on
+    ora #%01000000
+    sta b_on
+    lda #%11000001
+    sta b_pri
+put_shot_7:
+    lda #F_OPEN+1
+    sta z_p-8+7,y
+    lda sh_x
+    sta z_x-8+7,y
+    lda b_on
+    ora #%10000000
+    sta b_on
+    lda b_mc
+    ora #%10000000
+    sta b_mc
+    rts
+
+; when the balls of the ring look aside
+look_at: .byte (range(32) * 37) & 127
 
 burst_frame:
     .for i in range(12)
-    .byte F_BURST + (i / 3) * 2
+    .byte F_BURST + i / 3
     .next
 bob: .byte 200, 200, 199, 198, 197, 196, 196, 196, 196, 196, 197, 198, 199, 200, 200, 200

@@ -11,8 +11,7 @@ title_init:
     lda #0
     sta state
     sta timer
-    jsr draw_map
-    jsr clear_tube
+    jsr draw_title
     ldx #6
     jsr clear_top
     lda #2
@@ -168,11 +167,13 @@ _yes:
     dex
     bpl -
 _no:
-    jsr draw_map
-    jsr clear_tube
-    jsr draw_hearts
-    lda #OVER_ROW
+    jsr draw_title
+    lda #1
+    sta heart_row
     sta score_row
+    lda #0
+    sta score_col
+    jsr draw_hearts
     jsr draw_score
     lda #2
     sta big_col

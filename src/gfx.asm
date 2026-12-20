@@ -31,16 +31,14 @@ video_init:
     lda #14             ; the sky
     sta $d020
     sta $d021
-    lda #1              ; multicolour 1: white
+    lda #10             ; multicolour 1: pink
     sta $d022
-    lda #0              ; multicolour 2: black
+    lda #1              ; multicolour 2: white
     sta $d023
     lda #1              ; sprites: white and pink
     sta $d025
     lda #10
     sta $d026
-    lda #$aa            ; the second sprite of each pair is multicolour
-    sta $d01c
     lda #0
     sta $d010
     sta $d017
@@ -49,43 +47,24 @@ video_init:
 -   sta $d000,x
     dex
     bpl -
-    lda #$ff
-    sta v_pri
-    sta $d01b
-    sta $d015
     rts
 
-draw_map:
+copy_map .macro codes, colours
     ldx #0
 _loop:
     .for i in range(4)
-    lda map_screen + i * 250,x
+    lda \codes + i * 250,x
     sta SCREEN + i * 250,x
-    lda map_colour + i * 250,x
+    lda \colours + i * 250,x
     sta COLOUR + i * 250,x
     .next
     inx
     cpx #250
     bne _loop
     rts
-
-; take the tube off the screen (title, end): its characters are TUBE_FIRST and up
-clear_tube:
-    ldx #18
-_row:
-    jsr row_ptr
-    ldy #39
-_cell:
-    lda (zp_a),y
-    cmp #TUBE_FIRST
-    bcc +
-    lda #32
-    sta (zp_a),y
-+   dey
-    bpl _cell
-    dex
-    bpl _row
-    rts
+    .endm
+draw_game:  #copy_map game_screen, game_colour
+draw_title: #copy_map title_screen, title_colour
 
 ; empty the first X rows
 clear_top:
@@ -240,69 +219,89 @@ small_text:
     bne -
 +   rts
 
-; three hearts in rows 1-2, "hearts" of them full
-HEART_COL = 29
+; three hearts in row heart_row and the next, "hearts" of them full
 draw_hearts:
-    ldx #2
+    ldx heart_row
+    jsr row_ptr
+    lda #2
+    sta t0
 _heart:
+    ldx t0
     ldy heart_at,x
-    txa
-    pha
     cpx hearts
     ldx #0              ; heart_full
-    bcc +
+    bcc _part
     ldx #4              ; heart_empty
-+   lda heart_full,x
-    sta SCREEN+1*40,y
-    lda heart_full+1,x
-    sta SCREEN+1*40+1,y
-    lda heart_full+2,x
-    sta SCREEN+2*40,y
-    lda heart_full+3,x
-    sta SCREEN+2*40+1,y
+_part:
+    lda heart_full,x
+    sta (zp_a),y
     lda #2
-    sta COLOUR+1*40,y
-    sta COLOUR+1*40+1,y
-    sta COLOUR+2*40,y
-    sta COLOUR+2*40+1,y
-    pla
-    tax
-    dex
+    sta (zp_b),y
+    inx
+    iny
+    txa
+    and #3
+    beq _next
+    cmp #2
+    bne _part
+    tya                 ; its lower half
+    clc
+    adc #38
+    tay
+    bne _part
+_next:
+    dec t0
     bpl _heart
     rts
-heart_at: .byte HEART_COL, HEART_COL+3, HEART_COL+6
+heart_at:  .byte 29, 32, 35
+heart_row: .byte 0
 
-; the score, big, on the left from row score_row
-PLAY_ROW = 11
-OVER_ROW = 1
+; the score, big, from row score_row and column score_col + 1
 draw_score:
+    lda #$ff
+    sta score_on
+    sta score_on+1
+    sta score_on+2
+    jsr score_step
+    jsr score_step
+    ; fall through
+
+; draws one digit that has changed: all three at once would take too long for a tick of the game
+score_step:
     ldx #2
 _digit:
-    stx big_i
     lda score,x
     ora #48
     cpx #2              ; no zeros in front
-    beq _draw
+    beq _known
     ldy score
-    bne _draw
+    bne _known
     cpx #1
     bne _blank
     ldy score+1
-    bne _draw
+    bne _known
 _blank:
     lda #32
-_draw:
-    sta t0
-    lda #1
-    sta t1
-    ldy score_at,x
-    ldx score_row
-    jsr big_char
-    ldx big_i
+_known:
+    cmp score_on,x
+    bne _draw
     dex
     bpl _digit
     rts
+_draw:
+    sta score_on,x
+    sta t0
+    lda #1
+    sta t1
+    lda score_at,x
+    clc
+    adc score_col
+    tay
+    ldx score_row
+    jmp big_char
+score_on: .byte 0, 0, 0
 score_at: .byte 1, 5, 9
 score_row: .byte 0
+score_col: .byte 0
 score:    .byte 0, 0, 0
 best:     .byte 0, 0, 0

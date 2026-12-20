@@ -5,10 +5,10 @@ and the C64 Ultimate. Written in 6502 assembly.
 
 ![The game](docs/stream.png)
 
-Balls roll down a long curved tube. Joystick in port 2:
+Balls run through three rows joined by pipes, up to 20 of them in view. Joystick in port 2:
 
 - **left / right**: slide the row of colours; the big ball in the middle is the chosen one
-- **fire**: send it up the tube. If it has the colour of the lowest ball, that ball and all its neighbours
+- **fire**: send it up. If it has the colour of the first ball, that ball and all its neighbours
   of the same colour pop. One point a ball.
 
 The stream never ends. When it reaches the line it costs one of three hearts. On the title screen
@@ -31,7 +31,10 @@ Start it with `RUN`, or send it to the Ultimate.
 | --- | --- |
 | `main.asm` | memory map, variables, start, main loop |
 | `src/play.asm` | the rules, the stream, the shot; the modes and speeds in `waits` and below it |
-| `src/irq.asm` | sprite multiplexer, 50 Hz tick |
+| `src/irq.asm` | raster interrupts: sprites and scroll of the rows, 50 Hz tick; drawing the rows |
 | `src/title.asm`, `src/gfx.asm`, `src/sound.asm` | title and end, screen, sounds |
-| `tools/gen_art.py` | draws the balls, the tube and the landscape |
+| `tools/gen_art.py` | draws the balls, the pipes and the landscape |
 | `tools/playtest.py` | plays the game in ue2emu and checks the rules |
+| `experiments/` | small programs that tried ways to show more balls side by side |
+
+The branch `curved-tube` keeps the first version: a slanting tube with 11 balls.
