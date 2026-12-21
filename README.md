@@ -29,7 +29,8 @@ The fastest step takes 0.64 s.
 
 ## Build
 
-`pwsh -File build.ps1` (needs Python 3; 64tass is in `tools/`) writes `build/fireballs.prg`.
+`python build.py` writes `build/fireballs.prg`. It needs Python 3; 64tass is in `tools/` for Windows, on Linux install it
+(Debian: `apt install 64tass`).
 Start it with `RUN`, or send it to the Ultimate.
 
 | File | What |
@@ -39,7 +40,7 @@ Start it with `RUN`, or send it to the Ultimate.
 | `src/irq.asm` | raster interrupts: sprites and scroll of the rows, 50 Hz tick; drawing the rows |
 | `src/title.asm`, `src/gfx.asm`, `src/sound.asm` | title and end, screen, sounds |
 | `tools/gen_art.py` | draws the balls, the pipes and the landscape |
-| `tools/playtest.py` | plays the game in ue2emu and checks the rules |
+| `tools/playtest.py` | plays the game in ue2emu or VICE and checks the rules |
 | `experiments/` | small programs that tried ways to show more balls side by side |
 
 The branch `curved-tube` keeps the first version: a slanting tube with 11 balls.

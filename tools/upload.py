@@ -2,7 +2,8 @@
 
     python tools/upload.py [--ip 192.168.1.228] [prg]
 
-The network password is ULTIMATE_PASSWORD in the environment or in ../.env; it is never printed.
+The network password is ULTIMATE_PASSWORD in the environment or in a file .env in one of the
+folders above the project (a git worktree is deeper); it is never printed.
 """
 import argparse
 import os
@@ -15,7 +16,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 def password():
     value = os.environ.get("ULTIMATE_PASSWORD")
-    path = os.path.join(os.path.dirname(ROOT), ".env")
+    folder = os.path.dirname(ROOT)
+    while not os.path.exists(os.path.join(folder, ".env")) and folder != os.path.dirname(folder):
+        folder = os.path.dirname(folder)
+    path = os.path.join(folder, ".env")
     if not value and os.path.exists(path):
         with open(path, encoding="utf-8-sig") as f:
             for line in f:

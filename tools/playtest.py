@@ -1,13 +1,18 @@
-"""Play the game in a running ue2emu through its control port and check the rules.
+"""Play the game in a running ue2emu (or VICE) and check the rules.
 
     python tools/playtest.py <folder for pictures> [--mode easy|medium|hard] [--ntsc] [--measure] [--rest 8091] [--port 6411]
+    python tools/playtest.py <folder for pictures> --vice 6520 [--mode ...] [--ntsc] [--measure]
 
 Needs build/fireballs.prg and .lbl, and an instance started as CLAUDE.md says. Sends the PRG,
 presses the joystick like a player would, reads the game's variables over REST. --measure takes
 build/measure.prg (assembled with -D MEASURE=1) and reports the worst tick. --ntsc switches the
 emulated machine to NTSC first (not saved). Several runs can go at once, each with its own instance.
+
+--vice plays in a VICE with an MCP server (github.com/barryw/vice-mcp) on that port instead, started as
+x64sc -default -mcpserver -mcpserverport 6520 -autostartprgmode 1 [-ntsc]. It runs frame by frame, as fast as it can.
 """
 import argparse
+import json
 import os
 import re
 import socket
@@ -22,12 +27,7 @@ MODES = ("easy", "medium", "hard")
 
 class Game:
     def __init__(self, args):
-        self.rest = "http://127.0.0.1:%d/v1/" % args.rest
         name = "measure" if args.measure else "fireballs"
-        if args.ntsc:
-            urllib.request.urlopen(urllib.request.Request(
-                self.rest + "configs/U64%20Specific%20Settings/System%20Mode?value=NTSC",
-                method="PUT"), timeout=30).read()
         self.pictures = args.pictures
         self.labels = {}
         with open(os.path.join(ROOT, "build", name + ".lbl")) as f:
@@ -35,7 +35,15 @@ class Game:
                 m = re.match(r"(\w+)\s*=\s*(\$?)([0-9a-f]+)\s*$", line)
                 if m:
                     self.labels[m.group(1)] = int(m.group(3), 16 if m.group(2) else 10)
-        with open(os.path.join(ROOT, "build", name + ".prg"), "rb") as f:
+        self.start(args, os.path.join(ROOT, "build", name + ".prg"))
+
+    def start(self, args, path):
+        self.rest = "http://127.0.0.1:%d/v1/" % args.rest
+        if args.ntsc:
+            urllib.request.urlopen(urllib.request.Request(
+                self.rest + "configs/U64%20Specific%20Settings/System%20Mode?value=NTSC",
+                method="PUT"), timeout=30).read()
+        with open(path, "rb") as f:
             prg = f.read()
         req = urllib.request.Request(self.rest + "runners:run_prg", data=prg, method="POST",
                                      headers={"Content-Type": "application/octet-stream"})
@@ -63,15 +71,22 @@ class Game:
     def png(self, name):
         self.cmd("png " + os.path.join(self.pictures, name + ".png").replace("\\", "/"))
 
+    def ask(self, method, what):
+        """One REST request. Now and then ue2emu never answers one: say so and send it again."""
+        for left in (3, 2, 1, 0):
+            try:
+                return urllib.request.urlopen(urllib.request.Request(self.rest + what, method=method), timeout=5).read()
+            except TimeoutError:
+                if not left:
+                    raise
+                print("note: no answer to %s, sent again" % what)
+
     def read(self, name, count=1):
-        url = self.rest + "machine:readmem?address=%04x&length=%d" % (self.labels[name], count)
-        data = urllib.request.urlopen(url, timeout=30).read()
+        data = self.ask("GET", "machine:readmem?address=%04x&length=%d" % (self.labels[name], count))
         return data[0] if count == 1 else list(data)
 
     def write(self, name, value):
-        urllib.request.urlopen(urllib.request.Request(
-            self.rest + "machine:writemem?address=%04x&data=%02x" % (self.labels[name], value),
-            method="PUT"), timeout=30).read()
+        self.ask("PUT", "machine:writemem?address=%04x&data=%02x" % (self.labels[name], value))
 
     def score(self):
         a, b, c = self.read("score", 3)
@@ -96,6 +111,60 @@ class Game:
         raise AssertionError("the shot never ends")
 
 
+class ViceGame(Game):
+    """The same game in VICE. The machine stands still between two commands."""
+
+    def start(self, args, path):
+        self.url = "http://127.0.0.1:%d/mcp" % args.vice
+        self.rate = 59.826 if args.ntsc else 50.125     # frames a second
+        self.call("execution.pause")
+        self.call("autostart", path=path)
+        self.wait(4000)                                 # the reset and the start
+
+    def call(self, tool, **arguments):
+        body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "vice." + tool, "params": arguments})
+        answer = json.load(urllib.request.urlopen(urllib.request.Request(
+            self.url, data=body.encode(), headers={"Content-Type": "application/json"}), timeout=60))
+        if "error" in answer:
+            raise RuntimeError("%s: %s" % (tool, answer["error"]))
+        return answer["result"]
+
+    def wait(self, ms):
+        frames = max(1, round(ms * self.rate / 1000))
+        while frames:
+            n = min(frames, 100)
+            self.call("frame.advance", frames=n)
+            frames -= n
+
+    def cmd(self, line):
+        """The few commands of the ue2emu control port that the test uses."""
+        what, *rest = line.split(" ", 1)
+        if what == "joy":
+            port, way, ms = rest[0].split()
+            self.call("joystick.set", port=int(port), fire=way == "fire",
+                      direction="center" if way == "fire" else way)
+            self.wait(int(ms))
+            self.call("joystick.set", port=int(port), fire=False, direction="center")
+        elif what == "png":
+            self.call("display.screenshot", path=os.path.abspath(rest[0]))
+        elif what == "restore":
+            self.call("keyboard.restore", pressed=True)
+            self.wait(int(rest[0]))
+            self.call("keyboard.restore", pressed=False)
+        elif line in ("hold runstop", "release runstop"):
+            self.call("keyboard.matrix", key="STOP", pressed=what == "hold")
+        else:
+            raise ValueError(line)
+
+    def read(self, name, count=1):
+        data = bytes.fromhex(self.call("memory.read", address="$%04x" % self.labels[name], size=count,
+                                       encoding="hex")["data_hex"])
+        return data[0] if count == 1 else list(data)
+
+    def write(self, name, value):
+        self.call("memory.write", address="$%04x" % self.labels[name], data=[value])
+
+
 def check(what, ok, detail=""):
     print("%-52s %s %s" % (what, "ok" if ok else "FAILED", detail))
     if not ok:
@@ -113,8 +182,10 @@ def main():
     p.add_argument("--measure", action="store_true")
     p.add_argument("--rest", type=int, default=8091)
     p.add_argument("--port", type=int, default=6411)
+    p.add_argument("--vice", type=int, metavar="PORT")
     args = p.parse_args()
-    g = Game(args)
+    os.makedirs(args.pictures, exist_ok=True)       # ue2emu makes the folder itself, VICE does not
+    g = ViceGame(args) if args.vice else Game(args)
     tag = ("ntsc_" if args.ntsc else "pal_") + args.mode
     g.wait(6000)
     check("the game sees " + ("NTSC" if args.ntsc else "PAL"), g.read("ntsc") == args.ntsc)

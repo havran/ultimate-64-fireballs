@@ -19,8 +19,9 @@ the stream (fire). Balls of the same colour pop. The target is a **stock 1 MHz P
 - X64 IDE is not used in this project.
 
 ## Build
-`pwsh -File build.ps1` runs `tools/gen_art.py` (writes `build/*.inc`) and assembles `main.asm`
-with 64tass (`tools/64tass`) to `build/fireballs.prg` and `build/fireballs.lbl`.
+`python build.py` (Windows and Linux; `build.ps1` only calls it) runs `tools/gen_art.py` (writes `build/*.inc`) and
+assembles `main.asm` with 64tass to `build/fireballs.prg` and `build/fireballs.lbl`. Windows uses `tools/64tass`
+(1.60), Linux the 64tass of Debian 13 (1.59): both give the same PRG, byte for byte (checked 2026-12-21).
 
 ## PAL / NTSC (required)
 - Every feature must work on PAL and NTSC. Test both before calling a change done.
@@ -32,7 +33,8 @@ with 64tass (`tools/64tass`) to `build/fireballs.prg` and `build/fireballs.lbl`.
 1. **ue2emu**: an emulator of the Ultimate 64-II running the real firmware. Daily test; it gives
    pictures and takes joystick input. Show the user the pictures.
 2. **VICE** (`_emulators_\GTK3VICE-3.10-win64\bin\x64sc.exe`): second opinion on VIC-II timing.
-   Never run it without `-limitcycles`.
+   Never run it without `-limitcycles`. A VICE with an MCP server (github.com/barryw/vice-mcp) can play the whole
+   game: `python tools/playtest.py <folder> --vice <port>` (how to start it: top of the file).
 3. **Real Ultimate 64-II** (firmware 3.15a): the user watches and reports. It is the user's
    machine: do not run, stop or change anything on it without the user's request.
 
@@ -57,6 +59,11 @@ with 64tass (`tools/64tass`) to `build/fireballs.prg` and `build/fireballs.lbl`.
 - `python tools/playtest.py <folder> [--mode easy|medium|hard] [--ntsc] [--measure]` plays a whole game (about one
   minute), checks the rules and saves pictures. For PAL / NTSC and the three modes at once start six
   instances (own flash copy and ports each) and run six tests in parallel.
+
+## Linux machine (VM `c64-dev`, 192.168.1.231)
+ue2emu 0.8.2, VICE 3.10 with MCP and 64tass, for tests without the PC. The project is in `/srv/c64/fireballs`, the
+guide to the tools in `/srv/c64/CLAUDE.md`. All six play tests passed there in both emulators; worst play tick
+(measured in both, `--measure`): PAL 226-228 of 312 lines, NTSC 240-242 of 263.
 
 ## The rows
 - A ball in a row is one hires sprite (outline, pupils, mouth) over 3 x 3 multicolour characters (the
